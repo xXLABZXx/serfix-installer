@@ -1,0 +1,12 @@
+# Never commit secrets or device data
+*.p12
+*.key
+*.mobileprovision
+*.mobiledevicepairing
+pairing*.plist
+*.ipa
+.DS_Store
+__pycache__/
+/tests/peers/*/target/
+/tests/peers/*/Cargo.lock
+/tests/peers/oracle/main-src/

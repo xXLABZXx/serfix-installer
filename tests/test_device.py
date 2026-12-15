@@ -1,0 +1,870 @@
+"""The device connection on Linux: the Rust build's own XPC and JIT unit tests, TLS-PSK
+against OpenSSL (both suites), and a stand-in for the device's RemotePairing
+service: pair-verify with the saved record, createListener, the TLS-PSK
+tunnel, CDTunnel, and the first packet of our TCP stack through it (a SYN to
+the RSD port). A host the device does not know is NotPaired.
+
+    python3 -I tests/test_device.py"""
+
+import base64
+import json
+import os
+import socket
+import ssl
+import struct
+import subprocess
+import sys
+import threading
+import time
+import unittest
+import uuid
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+import helpers  # noqa: E402,F401  (a scratch BARISTORE_HOME)
+import mock_pairing_device  # noqa: E402
+from baristore import awake, crypto  # noqa: E402
+from baristore.device import jit, rppairing, session, tls_psk, xpc  # noqa: E402
+from baristore.pairing import identity, tlv8  # noqa: E402
+
+
+class Xpc(unittest.TestCase):
+    """The Rust build's src/device/xpc.rs tests."""
+
+    def test_roundtrip(self):
+        v = {"MessageType": "Handshake", "n": 7, "u": uuid.UUID(bytes=bytes([1]) * 16), "ok": True,
+             "list": [xpc.I64(-3), b"\x01\x02\x03"], "empty": {}}
+        self.assertEqual(xpc.decode_payload(xpc.encode_payload(v)), v)
+
+    def test_file_transfer_is_encoded_as_idevice_does(self):
+        out = xpc.encode_payload(xpc.FileTransfer(2, 0x1234))[8:]
+        self.assertEqual(out[:4], struct.pack("<I", 0x1A000))
+        self.assertEqual(out[4:12], struct.pack("<Q", 2))
+        self.assertEqual(out[12:], xpc.encode_payload({"s": 0x1234})[8:])
+
+    def test_ints(self):
+        self.assertEqual(xpc.encode_payload(3)[8:12], struct.pack("<I", 0x4000))
+        self.assertEqual(xpc.encode_payload(-1)[8:12], struct.pack("<I", 0x3000))
+        self.assertEqual(xpc.encode_payload(True)[8:12], struct.pack("<I", 0x2000))
+
+
+class Jit(unittest.TestCase):
+    """The Rust build's src/device/jit.rs tests."""
+
+    def test_stop_reply_registers(self):
+        stop = "T05thread:1a2b;name:main;00:0100000000000000;01:0040000000000000;10:0100000000000000;20:f0debc9a78563412;"
+        self.assertEqual(jit.register(stop, "00"), 1)
+        self.assertEqual(jit.register(stop, "01"), 0x4000)
+        self.assertEqual(jit.register(stop, "10"), 1)
+        self.assertEqual(jit.register(stop, "20"), 0x123456789ABCDEF0)
+        self.assertEqual(jit.thread_of(stop), "1a2b")
+        self.assertEqual(jit.le_hex(0x1234), "3412000000000000")
+
+    def test_txm_as_stikdebug_reads_it(self):
+        txm = lambda product, os_version: jit.has_txm({"ProductType": product, "OSVersion": os_version})
+        self.assertTrue(txm("iPhone16,2", "27.1"))
+        self.assertTrue(txm("iPhone11,2", "27.0"))
+        self.assertFalse(txm("iPad8,11", "27.0"))
+        self.assertTrue(txm("iPhone14,2", "26.0"))
+        self.assertFalse(txm("iPhone13,4", "26.2"))
+        self.assertFalse(txm("iPhone14,10", "26.0"), "14,10 reads as 14.1")
+        self.assertTrue(txm("iPad14,5", "26.1"))
+        self.assertFalse(txm("iPad14,4", "26.1"))
+        self.assertFalse(txm("iPhone17,1", "18.6"))
+        self.assertFalse(txm("iPhone17,1", ""))
+
+    def test_scripts_follow_stikdebug_and_the_app(self):
+        txm = {"ProductType": "iPhone16,2", "OSVersion": "27.0"}
+        self.assertEqual(jit.choose("MeloNX", "x.melonx", [], txm), jit.UNIVERSAL_JS)
+        self.assertEqual(jit.choose("UTM", "x.utm", [], txm), jit.LEGACY_JS)
+        self.assertEqual(jit.choose("ARMSX2 iOS", "x.armsx2", [], txm), jit.LEGACY_JS)
+        self.assertEqual(jit.choose("Geode", "x.geode", [], txm), jit.GEODE_JS)
+        self.assertEqual(jit.choose("maciOS", "x.macios", [], txm), jit.MACIOS_JS)
+        self.assertEqual(jit.choose("Delta", "x.delta", [], txm), jit.DETACH)
+        # Names without case and accents; LiveContainer serves the apps inside it.
+        self.assertEqual(jit.choose("MeloCafé", "x", [], txm), jit.UNIVERSAL_JS)
+        self.assertEqual(jit.choose("henge", "x", [], txm), jit.UNIVERSAL_JS)
+        self.assertEqual(jit.choose("LiveContainer", "com.kdt.livecontainer.ABCDE12345", [], txm), jit.UNIVERSAL_JS)
+        self.assertEqual(jit.choose("LiveContainer2", "com.kdt.LiveContainer2.ABCDE12345", [], txm), jit.UNIVERSAL_JS)
+        # An app StikDebug does not list is served as its code asks.
+        self.assertEqual(jit.choose("Provenance", "x.p", ["legacy"], txm), jit.LEGACY_JS)
+        self.assertEqual(jit.choose("Other", "x.o", ["legacy", "universal"], txm), jit.UNIVERSAL_JS)
+        # Code that was not read (signed by 1.3.2, its IPA gone): universal.js answers either kind.
+        self.assertEqual(jit.choose("Delta", "x.delta", [], txm, read=False), jit.UNIVERSAL_JS)
+        self.assertEqual(jit.choose("UTM", "x.utm", [], txm, read=False), jit.LEGACY_JS)
+        self.assertEqual(jit.choose("Delta", "x.delta", [], {"ProductType": "iPhone12,1", "OSVersion": "18.5"},
+                                    read=False), jit.DETACH)
+        # Without TXM attach and detach is all; the user's choice wins; not connected yet: as with TXM.
+        old = {"ProductType": "iPhone12,1", "OSVersion": "18.5"}
+        self.assertEqual(jit.choose("MeloNX", "x.melonx", ["universal"], old), jit.DETACH)
+        self.assertEqual(jit.choose("Delta", "x.delta", [], txm, "legacy"), jit.LEGACY_JS)
+        self.assertEqual(jit.choose("Delta", "x.delta", [], old, "universal"), jit.UNIVERSAL_JS)
+        self.assertEqual(jit.choose("MeloNX", "x.melonx", [], None), jit.UNIVERSAL_JS)
+        self.assertEqual(jit.choose("MeloNX", "x.melonx", [], txm, "nonsense"), jit.UNIVERSAL_JS)
+
+
+class FakeGdb:
+    """debugserver as the served app sees it: scripted stops, memory with one
+    instruction per stop's pc, and every packet BariStore sent."""
+
+    def __init__(self, stops, code):
+        self.stops, self.code, self.sent = list(stops), code, []
+
+    def command(self, packet, timeout=20):
+        self.sent.append(packet)
+        if packet == "c" or packet.startswith("vCont"):
+            return self.stops.pop(0)
+        if packet.startswith("m"):
+            at, n = (int(x, 16) for x in packet[1:].split(","))
+            return self.code[at].to_bytes(4, "little").hex() if at in self.code else "00" * n
+        if packet.startswith("_M"):
+            return "7000000000"
+        return "OK"
+
+    def send_raw(self, data):
+        self.sent += [p.split("#")[0] for p in data.decode().split("$") if p]
+
+    def response(self, timeout=20):
+        return "OK"
+
+
+def stop(pc, x0=0, x1=0, x16=0, sig="05", x2=0):
+    r = lambda n, v: "%s:%s;" % (n, jit.le_hex(v))
+    return "T%sthread:1a;%s%s%s%s%s" % (sig, r("00", x0), r("01", x1), r("02", x2), r("10", x16), r("20", pc))
+
+
+BRK = lambda imm: 0xD4200000 | (imm << 5)
+
+
+class Serve(unittest.TestCase):
+    def test_universal(self):
+        code = {0x100: BRK(0xF00D), 0x200: BRK(0xF00D), 0x300: 0xD503201F, 0x400: BRK(1), 0x500: BRK(0xF00D)}
+        gdb = FakeGdb([stop(0x100, 0, 0x8000, 1),          # a region, allocated by debugserver
+                       stop(0x200, 0x9000000, 0x4000, 1),  # a region at the app's address
+                       stop(0x300, sig="0b"),             # a signal of the app's own
+                       stop(0x400),                       # a brk of its own: its SIGTRAP goes back
+                       stop(0x500, x16=0)], code)         # detach
+        self.assertEqual(jit.serve(gdb, jit.UNIVERSAL_JS), "detached")
+        sent = gdb.sent
+        self.assertIn("_M8000,rx", sent)
+        self.assertIn("M7000000000,1:69", sent)
+        self.assertIn("M7000004000,1:69", sent)                   # one byte in each 16 KB page
+        self.assertIn("P0=%s;thread:1a;" % jit.le_hex(0x7000000000), sent)
+        self.assertIn("M9000000,1:69", sent)
+        self.assertIn("vCont;S0b:1a", sent)
+        self.assertIn("vCont;S05:1a", sent)
+        self.assertNotIn("P20=%s;thread:1a;" % jit.le_hex(0x404), sent)
+        self.assertIn("P20=%s;thread:1a;" % jit.le_hex(0x504), sent)
+
+    def test_served_on_its_own_thread(self):
+        # JIT's task ends once the app runs: its requests are answered on a thread of its own, on a tunnel of its
+        # own, that ends with the app's detach (the heartbeat and the silent audio with it).
+        closed = []
+        conn = type("C", (), {"close": lambda self: closed.append("conn")})()
+        own = type("Own", (), {"close": lambda self: closed.append("own"),
+                               "connect": lambda self, names: (_ for _ in ()).throw(OSError("no heartbeat here"))})()
+        gdb = FakeGdb([stop(0x100, 0, 0x4000, 1), stop(0x200, x16=0)], {0x100: BRK(0xF00D), 0x200: BRK(0xF00D)})
+        t = threading.Thread(target=jit._serve_on, args=(own, conn, "App", lambda: jit._served(gdb, jit.UNIVERSAL_JS)))
+        with jit._serving_lock:
+            jit._serving.append(t)
+        t.start()
+        t.join(5)
+        self.assertEqual(jit.serving(), [])
+        self.assertEqual((gdb.sent[-1], closed), ("D", ["conn", "own"]))
+        self.assertEqual(awake._holders, 0, "the silent audio is let go")
+        # A tunnel that goes ends the serving quietly, its connections closed.
+        broken = FakeGdb([], {})
+        jit._serve_on(own, conn, "App", lambda: jit._served(broken, jit.UNIVERSAL_JS))
+        self.assertEqual(closed, ["conn", "own", "conn", "own"])
+
+    def test_the_app_quits(self):
+        self.assertEqual(jit.serve(FakeGdb(["W00"], {}), jit.UNIVERSAL_JS), "ended")
+        # A signal passed back whose reply is the app's end.
+        self.assertEqual(jit.serve(FakeGdb([stop(0x300, sig="0b"), "X09"], {0x300: 0xD503201F}),
+                                   jit.UNIVERSAL_JS), "ended")
+
+    def test_legacy_one_region(self):
+        gdb = FakeGdb([stop(0x100, 0x5000000, 0x4000)], {0x100: BRK(0x69)})
+        self.assertEqual(jit.serve(gdb, jit.LEGACY_JS), "detached")
+        self.assertIn("M5000000,1:69", gdb.sent)
+
+    def test_a_legacy_app_under_universal(self):
+        # LiveContainer is served with universal.js; a legacy app inside asks with brk #0x69 (as legacy.js
+        # answers it, then lets go). 1.3.2 sent its SIGTRAP back: the app crashed.
+        gdb = FakeGdb([stop(0x100, 0x5000000, 0x8000)], {0x100: BRK(0x69)})
+        self.assertEqual(jit.serve(gdb, jit.UNIVERSAL_JS), "detached")
+        self.assertIn("M5004000,1:69", gdb.sent)
+        self.assertNotIn("vCont;S05:1a", gdb.sent)
+        # After a universal request, a legacy one is answered and the app goes on.
+        gdb = FakeGdb([stop(0x100, 0, 0x4000, 1), stop(0x200, 0x6000000, 0x4000), stop(0x300, x16=0)],
+                      {0x100: BRK(0xF00D), 0x200: BRK(0x69), 0x300: BRK(0xF00D)})
+        self.assertEqual(jit.serve(gdb, jit.UNIVERSAL_JS), "detached")
+        self.assertIn("M6000000,1:69", gdb.sent)
+        self.assertEqual(gdb.stops, [])
+
+    def test_a_universal_app_under_legacy(self):
+        # ARMSX2 is legacy.js's in StikDebug's list but asks with brk #0xf00d: answered, not sent back.
+        gdb = FakeGdb([stop(0x100, 0, 0x4000, 1), stop(0x200, 0x5000000, 0x4000)],
+                      {0x100: BRK(0xF00D), 0x200: BRK(0x69)})
+        self.assertEqual(jit.serve(gdb, jit.LEGACY_JS), "detached")
+        self.assertIn("_M4000,rx", gdb.sent)
+        self.assertNotIn("vCont;S05:1a", gdb.sent)
+
+    def test_macios_three_regions(self):
+        code = {0x100: BRK(0x69), 0x200: BRK(0x69), 0x300: BRK(0x69)}
+        gdb = FakeGdb([stop(a, 0x5000000 + a * 0x10000, 0x4000) for a in (0x100, 0x200, 0x300)], code)
+        self.assertEqual(jit.serve(gdb, jit.MACIOS_JS), "detached")
+        self.assertEqual(gdb.stops, [])
+
+    def test_geode_copies_and_lets_go(self):
+        code = {0x100: BRK(0x69), 0x200: BRK(0x70), 0x300: BRK(0x68), 0x400: BRK(0x71)}
+        gdb = FakeGdb([stop(0x100, 0x5000000, 0), stop(0x200, 0x7000, 0x9000, x2=8), stop(0x300),
+                       stop(0x400)], code)
+        self.assertEqual(jit.serve(gdb, jit.GEODE_JS), "detached")
+        self.assertIn("M500c000,1:69", gdb.sent)                  # 64 KB when Geode gives no size
+        self.assertIn("m9000,8", gdb.sent)
+        self.assertEqual(gdb.stops, [])
+        # Geode's own requests are only Geode's: elsewhere their SIGTRAP goes back.
+        gdb = FakeGdb([stop(0x200, 0x7000, 0x9000, x2=8), stop(0x100, 0x5000000, 0x4000)], code)
+        self.assertEqual(jit.serve(gdb, jit.LEGACY_JS), "detached")
+        self.assertIn("vCont;S05:1a", gdb.sent)
+        self.assertNotIn("m9000,8", gdb.sent)
+
+
+class Scripts(unittest.TestCase):
+    """Imported scripts, run in JavaScriptCore as StikDebug runs them (where
+    this machine has it: libjavascriptcoregtk)."""
+
+    def setUp(self):
+        from baristore.device import jsjit
+        if not jsjit.usable():
+            self.skipTest("no JavaScriptCore here")
+        self.jsjit = jsjit
+
+    def test_stikdebugs_functions(self):
+        # As universal.js does: attach, wait for the request, read its registers, make the region, let go.
+        source = """
+        const le = (h) => BigInt("0x" + h.match(/../g).reverse().join(""));
+        log(`attach = ${send_command(`vAttach;${get_pid().toString(16)}`)}`);
+        let r = send_command("c");
+        let x0 = le(/00:([0-9a-f]{16});/.exec(r)[1]), x1 = le(/01:([0-9a-f]{16});/.exec(r)[1]);
+        if (prepare_memory_region(x0, x1) !== "OK") throw "not OK";
+        if (hasTXM() !== true || resume_app() !== "OK") throw "wrong answers";
+        send_command(`P20=${"0".repeat(16)};thread:1a;`);
+        send_command("D");
+        """
+        gdb = FakeGdb([stop(0x100, 0x7000000000, 0x8000, 1)], {})
+        self.assertEqual(self.jsjit.run(gdb, 0x1234, source, "test", True), "detached")
+        self.assertEqual(gdb.sent[0], "vAttach;1234")
+        self.assertIn("M7000000000,1:69", gdb.sent)
+        self.assertIn("M7000004000,1:69", gdb.sent)
+        self.assertEqual(gdb.sent[-1], "D", "detached by the script, not again")
+        self.assertEqual(gdb.sent.count("D"), 1)
+
+    def test_the_app_ends_and_a_script_that_runs_on(self):
+        # The app quits; a script that goes on asking (and catches what it is told) is stopped.
+        source = 'while (true) { try { send_command("c"); } catch (e) {} }'
+        gdb = FakeGdb(["W00"], {})
+        self.assertEqual(self.jsjit.run(gdb, 1, source, "loop", True), "ended")
+        self.assertEqual(gdb.sent, ["c"])
+
+    def test_an_error_lets_go(self):
+        gdb = FakeGdb([], {})
+        self.assertEqual(self.jsjit.run(gdb, 1, "send_command(", "broken", False), "detached")
+        self.assertEqual(gdb.sent, ["D"], "an app left attached is let go")
+
+
+def own_home(test):
+    """A home of the test's own, for what it keeps."""
+    import tempfile
+    old = os.environ.get("BARISTORE_HOME")
+    os.environ["BARISTORE_HOME"] = tempfile.mkdtemp(prefix="baristore-test-home-")
+
+    def back():
+        if old is None:
+            os.environ.pop("BARISTORE_HOME", None)
+        else:
+            os.environ["BARISTORE_HOME"] = old
+    test.addCleanup(back)
+
+
+class KeptScripts(unittest.TestCase):
+    """Options › JIT scripts: imported scripts kept by name."""
+
+    def test_kept_by_name(self):
+        from baristore.device import jsjit
+        own_home(self)
+        sid = jsjit.add("My Emu/../x.js", "log(1)")
+        self.assertEqual(sid, "js:x")
+        self.assertEqual(jsjit.add("Ünïcode Emu.JS", "log(2)"), "js:Ünïcode Emu")
+        self.assertEqual([s["id"] for s in jsjit.listed()], ["js:x", "js:Ünïcode Emu"])
+        self.assertEqual(jsjit.source("js:x"), "log(1)")
+        self.assertIsNone(jsjit.source("js:../x"))
+        self.assertTrue(jit.known("js:x") and jit.known("legacy") and not jit.known("js:y"))
+        self.assertEqual(jit.choose("Delta", "x.delta", [], None, "js:x"), "js:x")
+        with self.assertRaises(ValueError):
+            jsjit.add("empty.js", "  ")
+        jsjit.remove("js:x")
+        self.assertIsNone(jsjit.source("js:x"))
+
+
+class FakeAfc:
+    """LiveContainer's container as house_arrest serves it: {path: bytes}."""
+
+    def __init__(self, files):
+        self.files, self.reads = files, []
+
+    def read_dir(self, path):
+        from baristore.device import services
+        names = {p[len(path) + 1:].split("/")[0] for p in self.files if p.startswith(path + "/")}
+        if not names:
+            raise services.ServiceError("AFC error 8")
+        return sorted(names)
+
+    def read_file(self, path, most):
+        from baristore.device import services
+        self.reads.append(path)
+        if path not in self.files:
+            raise services.ServiceError("AFC error 8")
+        return self.files[path]
+
+    def mkdir(self, path):
+        self.files.setdefault(path + "/.", b"")
+
+    def write_file(self, path, f, total):
+        from baristore.device import services
+        if not any(p.startswith(path.rsplit("/", 1)[0] + "/") for p in self.files):
+            raise services.ServiceError("AFC error 8")
+        self.files[path] = f.read()
+        assert len(self.files[path]) == total
+
+
+def lc_app(folder, info, lc=None, icon=None, own=()):
+    import plistlib
+    base = "/Documents/Applications/" + folder
+    files = {base + "/Info.plist": plistlib.dumps(info)}
+    if lc is not None:
+        files[base + "/LCAppInfo.plist"] = plistlib.dumps(lc)
+    if icon is not None:
+        files[base + "/LCAppIconLight.png"] = icon
+    for name, data in own:
+        files[base + "/" + name] = data
+    return files
+
+
+def png_head(width, cgbi=False):
+    """A PNG's start, as far as its size: Apple's "CgBI" variant with `cgbi`."""
+    import struct
+    from baristore import png
+    return png.SIGNATURE + (png.chunk(b"CgBI", b"\x50\x00\x20\x06") if cgbi else b"") \
+        + png.chunk(b"IHDR", struct.pack(">IIBBBBB", width, width, 8, 6, 0, 0, 0))
+
+
+class InLiveContainer(unittest.TestCase):
+    """My Apps › In LiveContainer (lcapps.py)."""
+
+    def setUp(self):
+        from baristore import lcapps
+        own_home(self)
+        self.lcapps = lcapps
+        self.files = {}
+        self.own_icon = png_head(180, cgbi=True)
+        self.files.update(lc_app("A1B2.app", {"CFBundleIdentifier": "com.example.emu", "CFBundleName": "Emu",
+                                              "CFBundleShortVersionString": "1.2",
+                                              "CFBundleIcons": {"CFBundlePrimaryIcon": {"CFBundleIconFiles": ["AppIcon60x60"]}}},
+                                 {"isJITNeeded": True, "jitLaunchScriptJs": base64.b64encode(b"log(1)").decode()},
+                                 b"\x89PNG emu", [("AppIcon60x60@2x.png", png_head(120)),
+                                                  ("AppIcon60x60@3x.png", self.own_icon), ("Default.png", png_head(640))]))
+        # As LiveContainer keeps an app whose identifier it changed: its own one is LCOrignalBundleIdentifier.
+        self.files.update(lc_app("C3D4.app", {"CFBundleIdentifier": "com.kdt.livecontainer.renamed",
+                                              "CFBundleDisplayName": "Reader", "CFBundleVersion": "7"},
+                                 {"doUseLCBundleId": True, "LCOrignalBundleIdentifier": "app.reader.Reader"},
+                                 b"\x89PNG reader"))
+        self.files.update(lc_app("E5F6.app", {"CFBundleIdentifier": "com.example.hidden"}, {"isHidden": True}))
+        self.files.update(lc_app("G7H8.app", {"CFBundleIdentifier": "com.example.locked"}, {"isLocked": True}))
+        self.files["/Documents/Applications/notes.txt"] = b"x"
+
+    def test_read_as_livecontainer_lists_them(self):
+        apps = self.lcapps.read(FakeAfc(self.files))
+        self.assertEqual([(a["bundle_id"], a["name"], a["version"], a["jit"], a["lc_script"]) for a in apps],
+                         [("com.example.emu", "Emu", "1.2", True, True), ("app.reader.Reader", "Reader", "7", False, False)])
+        self.assertTrue(apps[0]["icon"].startswith("lc:com.example.emu.icon.png#"))
+        self.assertEqual(self.lcapps.icon(apps[0]["icon"]), self.own_icon, "the app's own widest icon")
+        self.assertEqual(self.lcapps.icon(apps[1]["icon"]), b"\x89PNG reader", "none of its own: LiveContainer's")
+        self.assertIsNone(self.lcapps.icon("lc:../state.json#0"))
+        self.assertEqual(self.lcapps.read(FakeAfc({})), [], "no Applications folder: no apps")
+
+    def test_an_icon_is_read_again_only_for_a_new_version(self):
+        before = self.lcapps.read(FakeAfc(self.files))
+        own = "/Documents/Applications/A1B2.app/AppIcon60x60@3x.png"
+        afc = FakeAfc(self.files)
+        self.lcapps.read(afc, before)
+        self.assertNotIn(own, afc.reads)
+        before[0]["version"] = "1.1"
+        afc = FakeAfc(self.files)
+        self.lcapps.read(afc, before)
+        self.assertIn(own, afc.reads)
+        # 1.4.0-alpha.4 kept LiveContainer's own picture under another name: read again.
+        before = [dict(a, icon=self.lcapps._keep_icon("x", b"\x89PNG old").replace("x.icon.png", "com.example.emu.png"))
+                  for a in self.lcapps.read(FakeAfc(self.files))]
+        afc = FakeAfc(self.files)
+        self.lcapps.read(afc, before)
+        self.assertIn(own, afc.reads)
+
+    def test_found_with_its_script(self):
+        found = self.lcapps.find(FakeAfc(self.files), "COM.example.EMU")
+        self.assertEqual((found[0]["folder"], found[1]), ("A1B2.app", "log(1)"))
+        self.assertEqual(self.lcapps.find(FakeAfc(self.files), "app.reader.Reader")[1], "")
+        self.assertIsNone(self.lcapps.find(FakeAfc(self.files), "com.example.hidden"))
+        self.assertIsNone(self.lcapps.find(FakeAfc(self.files), "com.example.none"))
+        # A folder known from the last read is looked at first; one that no longer holds the app is passed over.
+        before = [{"folder": "C3D4.app", "bundle_id": "com.example.emu"}]
+        self.assertEqual(self.lcapps.find(FakeAfc(self.files), "com.example.emu", before)[0]["folder"], "A1B2.app")
+
+    def test_a_never_run_app_gets_its_container(self):
+        import plistlib
+        afc = FakeAfc(self.files)
+        self.lcapps.give_container(afc, "A1B2.app", "com.example.emu")
+        lc = plistlib.loads(self.files["/Documents/Applications/A1B2.app/LCAppInfo.plist"])
+        name = lc["LCDataUUID"]
+        self.assertEqual(lc["LCContainers"], [{"folderName": name, "name": name}])
+        self.assertTrue(lc["isJITNeeded"], "the rest kept")
+        info = plistlib.loads(self.files["/Documents/Data/Application/%s/LCContainerInfo.plist" % name])
+        self.assertEqual((info["appIdentifier"], info["name"]), ("com.example.emu", name))
+        self.assertIn(info["keychainGroupId"], range(128))
+        # One that has its container is left as it is.
+        before = dict(self.files)
+        self.lcapps.give_container(afc, "A1B2.app", "com.example.emu")
+        self.assertEqual(self.files, before)
+        # Containers but no default one: the first is the default.
+        self.files["/Documents/Applications/C3D4.app/LCAppInfo.plist"] = plistlib.dumps(
+            {"LCContainers": [{"folderName": "F1", "name": "Mine"}, {"folderName": "F2", "name": "F2"}]})
+        self.lcapps.give_container(afc, "C3D4.app", "app.reader.Reader")
+        lc = plistlib.loads(self.files["/Documents/Applications/C3D4.app/LCAppInfo.plist"])
+        self.assertEqual((lc["LCDataUUID"], len(lc["LCContainers"])), ("F1", 2))
+
+    def test_kept_and_icons_pruned(self):
+        apps = self.lcapps.read(FakeAfc(self.files))
+        self.lcapps.save("com.kdt.livecontainer", apps)
+        self.assertEqual(self.lcapps.saved()["apps"], apps)
+        self.lcapps.save("com.kdt.livecontainer", apps[1:])
+        self.assertIsNone(self.lcapps.icon(apps[0]["icon"]), "the icon of an app LiveContainer no longer has goes")
+
+    def test_updates_from_the_sources(self):
+        self.assertTrue(self.lcapps.newer("1.10", "1.9") and not self.lcapps.newer("1.2", "1.2.0")
+                        and not self.lcapps.newer("nightly", "1.0"))
+        apps = self.lcapps.read(FakeAfc(self.files))
+        catalog = [{"key": "emu", "bundle_id": "com.example.EMU", "versions": [
+            {"version": "2.0b1", "channel": "beta"}, {"version": "1.4", "channel": ""},
+            {"version": "1.3", "channel": ""}, {"version": "1.1", "channel": ""}]},
+            {"key": "reader", "bundle_id": "app.reader.Reader", "versions": [{"version": "6", "channel": ""}]}]
+        d = self.lcapps.with_updates({"apps": apps, "at": 1}, catalog)
+        self.assertEqual(d["apps"][0]["update"], {"key": "emu", "version": 1, "to": "1.4"})
+        self.assertIsNone(d["apps"][1]["update"])
+        self.assertIsNone(self.lcapps.with_updates(None, catalog))
+
+
+class Requests(unittest.TestCase):
+    def test_found_in_code_at_instruction_boundaries(self):
+        from baristore.sign import codesign
+        found = set()
+        codesign.jit_requests(b"\0\xa0\x01\x3e\xd4\0\0\0" + b"\x1f\x20\x03\xd5", found)
+        self.assertEqual(found, set(), "not on a 4-byte boundary")
+        codesign.jit_requests(b"\x1f\x20\x03\xd5" * 3 + b"\x20\x0d\x20\xd4", found)
+        self.assertEqual(found, {"legacy"})
+        codesign.jit_requests(b"\0\0\xa0\x01\x3e\xd4\0\0\xa0\x01\x3e\xd4", found)
+        self.assertEqual(found, {"legacy", "universal"})
+        self.assertEqual(int.from_bytes(codesign.JIT_REQUESTS[0][0], "little"), BRK(0xF00D))
+        self.assertEqual(int.from_bytes(codesign.JIT_REQUESTS[1][0], "little"), BRK(0x69))
+
+
+class Awake(unittest.TestCase):
+    def test_holds_overlap(self):
+        # No Objective-C runtime here: nothing plays, but the holds are counted all the same.
+        first, second = awake.hold(), awake.hold()
+        self.assertEqual(awake._holders, 2)
+        first()
+        first()
+        self.assertEqual(awake._holders, 1)
+        second()
+        self.assertEqual(awake._holders, 0)
+
+
+def psk_server_context():
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    ctx.maximum_version = ssl.TLSVersion.TLSv1_2
+    ctx.set_ciphers("PSK-AES256-CBC-SHA384:PSK-AES128-CBC-SHA")
+    return ctx
+
+
+class TlsPsk(unittest.TestCase):
+    @unittest.skipUnless(subprocess.run(["which", "openssl"], capture_output=True).returncode == 0, "no openssl")
+    def test_against_openssl_both_suites(self):
+        psk = os.urandom(32)
+        for cipher in ("PSK-AES256-CBC-SHA384", "PSK-AES128-CBC-SHA"):
+            with socket.socket() as probe:
+                probe.bind(("127.0.0.1", 0))
+                port = probe.getsockname()[1]
+            with subprocess.Popen(["openssl", "s_server", "-accept", "127.0.0.1:%d" % port, "-nocert",
+                                   "-psk", psk.hex(), "-cipher", cipher, "-tls1_2", "-quiet", "-naccept", "1"],
+                                  stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as server:
+                try:
+                    for _ in range(50):
+                        try:
+                            sock = socket.create_connection(("127.0.0.1", port), timeout=5)
+                            break
+                        except OSError:
+                            time.sleep(0.1)
+                    with sock:
+                        reader, writer = tls_psk.connect(sock, psk)
+                        writer.write(b"x" * 40000 + b"\n")
+                        got = b""
+                        while len(got) < 40001:
+                            got += server.stdout.read1(65536)
+                        self.assertEqual(got, b"x" * 40000 + b"\n")
+                        server.stdin.write(b"hello back\n")
+                        server.stdin.flush()
+                        self.assertEqual(reader.read(), b"hello back\n")
+                finally:
+                    server.kill()
+
+    def test_wrong_key_fails(self):
+        a, b = socket.socketpair()
+        ctx = psk_server_context()
+        ctx.set_psk_server_callback(lambda identity: bytes(32))
+
+        def serve():
+            try:
+                ctx.wrap_socket(b, server_side=True).recv(10)
+            except (ssl.SSLError, OSError):
+                pass
+
+        threading.Thread(target=serve, daemon=True).start()
+        with self.assertRaises(tls_psk.TlsError):
+            tls_psk.connect(a, os.urandom(32))
+        a.close()
+        b.close()
+
+
+RSD_PORT = 58783
+
+
+class MockDevice(threading.Thread):
+    """The device's RemotePairing service, as far as the tunnel's first packet."""
+
+    def __init__(self, known_host_public):
+        super().__init__(daemon=True)
+        self.known = known_host_public
+        self.listener = socket.create_server(("127.0.0.1", 0))
+        self.port = self.listener.getsockname()[1]
+        self.first_packet = None
+        self.verified = False
+        self.error = None
+
+    def send(self, sock, message, seq):
+        body = json.dumps({"message": message, "originatedBy": "device", "sequenceNumber": seq}).encode()
+        sock.sendall(b"RPPairing" + len(body).to_bytes(2, "big") + body)
+
+    def recv(self, sock):
+        head = rppairing.read_exact(sock, 11)
+        assert head[:9] == b"RPPairing"
+        return json.loads(rppairing.read_exact(sock, int.from_bytes(head[9:], "big")))["message"]
+
+    def pairing_data(self, sock, entries, seq):
+        self.send(sock, {"plain": {"_0": {"event": {"_0": {"pairingData": {"_0": {
+            "data": base64.b64encode(tlv8.encode(entries)).decode(), "kind": "verifyManualPairing"}}}}}}}, seq)
+
+    def run(self):
+        try:
+            self.serve()
+        except Exception as e:      # the test reports it
+            self.error = e
+
+    def serve(self):
+        conn, _ = self.listener.accept()
+        self.listener.close()
+        hello = self.recv(conn)["plain"]["_0"]["request"]["_0"]["handshake"]["_0"]
+        assert hello["wireProtocolVersion"] == rppairing.WIRE_VERSION and hello["hostOptions"]["attemptPairVerify"]
+        self.send(conn, {"plain": {"_0": {"response": {"_1": {"handshake": {"_0": {
+            "peerDeviceInfo": {"name": "Mock device"}}}}}}}}, 0)
+        m1 = tlv8.decode(base64.b64decode(self.recv(conn)["plain"]["_0"]["event"]["_0"]["pairingData"]["_0"]["data"]))
+        private, public = crypto.x25519_pair()
+        shared = crypto.x25519_shared(private, m1[tlv8.PUBLIC_KEY])
+        self.pairing_data(conn, [(tlv8.STATE, b"\x02"), (tlv8.PUBLIC_KEY, public)], 1)
+        m3 = tlv8.decode(base64.b64decode(self.recv(conn)["plain"]["_0"]["event"]["_0"]["pairingData"]["_0"]["data"]))
+        key = crypto.hkdf_sha512(shared, b"Pair-Verify-Encrypt-Salt", b"Pair-Verify-Encrypt-Info")
+        inner = tlv8.decode(crypto.chacha_open(key, b"\0\0\0\0PV-Msg03", m3[tlv8.ENCRYPTED_DATA]))
+        if not mock_pairing_device.ed25519_verify(self.known, inner[tlv8.SIGNATURE],
+                                     m1[tlv8.PUBLIC_KEY] + inner[tlv8.IDENTIFIER] + public):
+            self.pairing_data(conn, [(tlv8.STATE, b"\x04"), (tlv8.ERROR, b"\x02")], 2)
+            self.recv(conn)         # pairVerifyFailed
+            conn.close()
+            return
+        self.verified = True
+        self.pairing_data(conn, [(tlv8.STATE, b"\x04")], 2)
+        client = crypto.hkdf_sha512(shared, b"\0" * 64, b"ClientEncrypt-main")
+        server = crypto.hkdf_sha512(shared, b"\0" * 64, b"ServerEncrypt-main")
+        sealed = base64.b64decode(self.recv(conn)["streamEncrypted"]["_0"])
+        nonce = bytes(12)
+        request = json.loads(crypto.chacha_open(client, nonce, sealed))["request"]["_0"]["createListener"]
+        assert base64.b64decode(request["key"]) == shared and request["transportProtocolType"] == "tcp"
+        tunnel = socket.create_server(("127.0.0.1", 0))
+        answer = {"response": {"_1": {"createListener": {"port": tunnel.getsockname()[1]}}}}
+        self.send(conn, {"streamEncrypted": {"_0": base64.b64encode(
+            crypto.chacha_seal(server, nonce, json.dumps(answer).encode())).decode()}}, 3)
+        raw, _ = tunnel.accept()
+        tunnel.close()
+        ctx = psk_server_context()
+        ctx.set_psk_server_callback(lambda identity: shared)
+        tls = ctx.wrap_socket(raw, server_side=True)
+        got = b""
+        while len(got) < 10 or len(got) < 10 + int.from_bytes(got[8:10], "big"):
+            got += tls.recv(4096)
+        assert got[:8] == b"CDTunnel"
+        asked = json.loads(got[10:10 + int.from_bytes(got[8:10], "big")])
+        assert asked["type"] == "clientHandshakeRequest"
+        reply = json.dumps({"clientParameters": {"address": "fd00::2", "mtu": 1280}, "serverAddress": "fd00::1",
+                            "serverRSDPort": RSD_PORT, "type": "serverHandshakeResponse"}).encode()
+        tls.sendall(b"CDTunnel" + len(reply).to_bytes(2, "big") + reply)
+        packet = b""
+        while len(packet) < 40 or len(packet) < 40 + int.from_bytes(packet[4:6], "big"):
+            packet += tls.recv(4096)
+        self.first_packet = packet
+        time.sleep(0.5)
+        tls.close()
+        conn.close()
+
+
+def handshake_server(reply):
+    """A listener that answers one handshake per connection with `reply`
+    (the message it got, for an echo): its port."""
+    listener = socket.create_server(("127.0.0.1", 0))
+
+    def run():
+        while True:
+            try:
+                conn, _ = listener.accept()
+            except OSError:
+                return
+            try:
+                head = rppairing.read_exact(conn, 11)
+                body = rppairing.read_exact(conn, int.from_bytes(head[9:], "big"))
+                conn.sendall(head + body if reply is None else rppairing.frame(reply))
+            except (OSError, rppairing.VerifyError):
+                pass                 # a connection only opened (the sweep's)
+            finally:
+                conn.close()
+
+    threading.Thread(target=run, daemon=True).start()
+    return listener
+
+
+DEVICE_REPLY = {"message": {"plain": {"_0": {"response": {"_1": {"handshake": {"_0": {
+    "peerDeviceInfo": {"name": "Mock device"}}}}}}}}, "originatedBy": "device", "sequenceNumber": 0}
+
+
+class Finding(unittest.TestCase):
+    """Where the RemotePairing service answers (1.3.2: a socket that read its
+    own handshake, come back through LocalDevVPN, was taken for it; a sweep
+    that gave up after 90 s and missed it)."""
+
+    def setUp(self):
+        real = session.LOOPBACK
+        session.LOOPBACK = "127.0.0.1"
+        self.addCleanup(lambda: setattr(session, "LOOPBACK", real))
+
+    def test_knock_wants_the_device_answer(self):
+        device, echo = handshake_server(DEVICE_REPLY), handshake_server(None)
+        self.addCleanup(device.close)
+        self.addCleanup(echo.close)
+        self.assertEqual(session.knock("127.0.0.1", device.getsockname()[1], 3), session.ANSWERED)
+        self.assertEqual(session.knock("127.0.0.1", echo.getsockname()[1], 3), session.CLOSED)
+        closed = socket.create_server(("127.0.0.1", 0))
+        port = closed.getsockname()[1]
+        closed.close()
+        self.assertEqual(session.knock("127.0.0.1", port, 3), session.CLOSED)
+        self.assertTrue(rppairing.answers_handshake(DEVICE_REPLY))
+        self.assertFalse(rppairing.answers_handshake({"message": {"plain": {"_0": rppairing.handshake()}}}))
+
+    def test_sweep_finds_the_service_among_closed_ports(self):
+        device, echo = handshake_server(DEVICE_REPLY), handshake_server(None)
+        self.addCleanup(device.close)
+        self.addCleanup(echo.close)
+        closed = []
+        for _ in range(40):
+            c = socket.create_server(("127.0.0.1", 0))
+            closed.append(c.getsockname()[1])
+            c.close()
+        shown = []
+        ports = closed[:20] + [echo.getsockname()[1]] + closed[20:] + [device.getsockname()[1]]
+        self.assertEqual(session._sweep(ports, lambda pct: None, wait=1.0), device.getsockname()[1])
+        self.assertIsNone(session._sweep(closed, shown.append, window=8, rate=100, wait=1.0))
+        self.assertTrue(shown and shown == sorted(shown) and shown[-1] == 99)
+
+    def test_sweep_with_nothing_answering_is_no_route(self):
+        # A listener whose queue is full drops what comes: as LocalDevVPN off, nothing answers at all.
+        full = socket.socket()
+        full.bind(("127.0.0.1", 0))
+        full.listen(0)
+        port = full.getsockname()[1]
+        queued = []
+        for _ in range(3):
+            q = socket.socket()
+            q.setblocking(False)
+            q.connect_ex(("127.0.0.1", port))
+            queued.append(q)
+        self.addCleanup(lambda: [x.close() for x in queued + [full]])
+        time.sleep(0.2)
+        with self.assertRaises(session.NoRoute):
+            session._sweep([port], lambda pct: None, wait=0.3)
+
+    def test_off_wifi_only_jit_in_airplane_mode(self):
+        # On mobile data the device never answered (1.4.0-alpha.1 tried a
+        # refresh there): Wi-Fi is asked first. JIT goes through LocalDevVPN
+        # alone in Airplane Mode, where mDNSResponder and the other ports are
+        # not searched.
+        os.environ.pop("BARISTORE_DEVICE", None)
+        knocked, cellular = [], [True]
+        real = (session.netinfo.wifi_joined, session.netinfo.cellular_up, session.udp_echo, session.knock,
+                session.advertised_ports)
+        self.addCleanup(lambda: (setattr(session.netinfo, "wifi_joined", real[0]),
+                                 setattr(session.netinfo, "cellular_up", real[1]), setattr(session, "udp_echo", real[2]),
+                                 setattr(session, "knock", real[3]), setattr(session, "advertised_ports", real[4]),
+                                 session._forget_port()))
+        session.netinfo.wifi_joined = lambda: False
+        session.netinfo.cellular_up = lambda: cellular[0]
+        session.udp_echo = lambda host, data, wait: True
+        session.knock = lambda host, port, answer: knocked.append(port) or session.CLOSED
+        session.advertised_ports = lambda: self.fail("mDNSResponder asked off Wi-Fi")
+        self.assertEqual(session.route(), session.NO_WIFI)
+        self.assertEqual(session.route(airplane=True), session.NO_WIFI_JIT)
+        cellular[0] = False
+        self.assertEqual(session.route(), session.NO_WIFI)
+        self.assertIsNone(session.route(airplane=True))
+        session._save_port(50321)
+        with self.assertRaises(session.NoRoute) as e:
+            session._Search()._find()
+        self.assertEqual((str(e.exception), knocked), (session.OFF_WIFI, [50321, session.PAIRING_PORT]))
+
+    def test_a_loopback_that_hands_back_tcp_alone(self):
+        # sing-box's and mihomo's loopback-address (Karing, Clash Mi) hands back TCP and no datagram: the check asks
+        # both at once (1.4.0-alpha.4 asked UDP alone and said "not connected").
+        self.assertTrue(session.tcp_echo("127.0.0.1", b"BariStore 1", 1.0))
+        self.assertFalse(session.tcp_echo("192.0.2.1", b"BariStore 1", 0.3), "nothing there")
+        real = session.LOOPBACK, session.udp_echo, session.tcp_echo
+        self.addCleanup(lambda: (setattr(session, "LOOPBACK", real[0]), setattr(session, "udp_echo", real[1]),
+                                 setattr(session, "tcp_echo", real[2])))
+        session.LOOPBACK = "127.0.0.1"
+        session.udp_echo = lambda host, data, wait: False
+        self.assertTrue(session.looped(1.0))
+        session.tcp_echo = lambda host, data, wait: False
+        self.assertFalse(session.looped(0.2))
+        session.udp_echo = lambda host, data, wait: True
+        self.assertTrue(session.looped(0.2), "every packet reflected, as LocalDevVPN does")
+
+    def test_a_vpn_still_connecting_is_waited_for(self):
+        # A Shortcut's Set VPN asks for the connection and goes on (1.4.2): the task asks again for VPN_WAIT seconds.
+        os.environ.pop("BARISTORE_DEVICE", None)
+        real = session.netinfo.wifi_joined, session.looped, session.VPN_WAIT
+        self.addCleanup(lambda: (setattr(session.netinfo, "wifi_joined", real[0]), setattr(session, "looped", real[1]),
+                                 setattr(session, "VPN_WAIT", real[2])))
+        session.netinfo.wifi_joined = lambda: True
+        up = time.monotonic() + 1.0
+        session.looped = lambda wait: time.monotonic() >= up
+        self.assertIsNone(session.route(), "connected a second later")
+        session.looped = lambda wait: False
+        session.VPN_WAIT = 0.5
+        started = time.monotonic()
+        self.assertEqual(session.route(), session.NO_VPN)
+        self.assertLess(time.monotonic() - started, 1.5)
+
+    def test_one_search_for_everyone(self):
+        os.environ.pop("BARISTORE_DEVICE", None)
+        calls, release = [], threading.Event()
+
+        def find(search):
+            calls.append(1)
+            search.pct = 42
+            release.wait(5)
+            return "127.0.0.1", 50123
+
+        real = session._Search._find
+        session._Search._find = find
+        self.addCleanup(lambda: setattr(session._Search, "_find", real))
+        got = []
+        waiter = threading.Thread(target=lambda: got.append(session.endpoint()))
+        waiter.start()
+        for _ in range(100):
+            if session.searching() is not None:
+                break
+            time.sleep(0.02)
+        self.assertEqual(session.searching(), 42)
+        with self.assertRaises(session.Searching) as e:
+            session.endpoint(wait=False)
+        self.assertEqual(str(e.exception), "Looking for the device's pairing service (42%).")
+        shown = []
+        second = threading.Thread(target=lambda: got.append(session.endpoint(shown.append)))
+        second.start()
+        time.sleep(0.4)
+        release.set()
+        waiter.join(5)
+        second.join(5)
+        self.assertEqual(got, [("127.0.0.1", 50123)] * 2)
+        self.assertEqual((calls, shown), ([1], [42]))
+        self.assertIsNone(session.searching())
+
+
+class Tunnel(unittest.TestCase):
+    def setUp(self):
+        self.record = identity.PairingRecord(identity.HostIdentity.generate(), identity.Peer(
+            "00008140-MOCK", "11111111-2222-3333-4444-555555555555", "Mock device", "iPhone17,1", bytes(16),
+            crypto.ed25519_public(os.urandom(32))))
+
+    def device(self, known):
+        d = MockDevice(known)
+        d.start()
+        os.environ["BARISTORE_DEVICE"] = "127.0.0.1:%d" % d.port
+        return d
+
+    def tearDown(self):
+        os.environ.pop("BARISTORE_DEVICE", None)
+
+    def test_pair_verify_tunnel_and_the_first_packet(self):
+        d = self.device(self.record.host.public_key())
+        t = session.Tunnel(self.record, session.endpoint())
+        try:
+            self.assertEqual(t.rsd_port, RSD_PORT)
+            threading.Thread(target=lambda: self.try_connect(t), daemon=True).start()
+            for _ in range(100):
+                if d.first_packet or d.error:
+                    break
+                time.sleep(0.05)
+            self.assertIsNone(d.error)
+            p = d.first_packet
+            self.assertEqual(p[0] >> 4, 6)                                       # IPv6
+            self.assertEqual(p[6], 6)                                            # TCP
+            self.assertEqual(socket.inet_ntop(socket.AF_INET6, p[8:24]), "fd00::2")
+            self.assertEqual(socket.inet_ntop(socket.AF_INET6, p[24:40]), "fd00::1")
+            self.assertEqual(int.from_bytes(p[42:44], "big"), RSD_PORT)
+            self.assertEqual(p[53] & 0x12, 0x02)                                # SYN, no ACK
+        finally:
+            t.close()
+
+    @staticmethod
+    def try_connect(t):
+        try:
+            t.stack.connect(RSD_PORT)
+        except Exception:
+            pass
+
+    def test_a_host_the_device_does_not_know(self):
+        d = self.device(crypto.ed25519_public(os.urandom(32)))
+        with self.assertRaises(session.NotPaired):
+            session.Tunnel(self.record, session.endpoint())
+        d.join(5)
+        self.assertFalse(d.verified)
+        self.assertIsNone(d.error)
+
+
+if __name__ == "__main__":
+    unittest.main()

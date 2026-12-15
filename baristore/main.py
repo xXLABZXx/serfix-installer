@@ -1,0 +1,571 @@
+"""The `serfix` command in a-Shell.
+
+    serfix                 open the store
+    serfix refresh         refresh apps
+    serfix openjit APP     open an app with JIT (its identifier)
+    serfix openjit lc APP  open an app inside LiveContainer with JIT
+    serfix update          update SERFIX
+    serfix log             print the log
+    serfix --version
+
+The store runs in the a-Shell window it was started in and shows its page
+in that window's own web view (`internalbrowser`). Typed in that window
+while it runs: `quit` quits, `log` prints the log. An empty line does
+nothing: a Shortcut's Execute Command can send one after the command
+(owner, 1.2.4-alpha.1: the store quit the moment it started). A `serfix`
+run again (another window, a Shortcut) finds the running store and shows its
+page there; `serfix refresh` asks it to refresh while its page is in
+front or it runs in the command's own process, else refreshes itself (main
+below), and reports its progress to Shortcuts' Execute Long Command
+(Progress). As Open Minis's
+supervisor did, the store makes its page's listener again when iOS took it
+(web.py), and starts again into a new build after an update, at the same
+address (the page reloads by itself)."""
+
+import os
+import queue
+import socket
+import sys
+import textwrap
+import threading
+import time
+
+from . import VERSION, ashell, held, state, texts
+from .log import line as log
+
+UPDATED = 75        # main()'s answer when the store is to start again into a new build
+
+USAGE = """serfix           open the store
+serfix refresh   refresh apps
+serfix openjit APP [script]
+                    open an app with JIT
+serfix openjit lc APP [script]
+                    open an app inside
+                    LiveContainer with JIT
+serfix update    update SERFIX
+serfix log       print the log
+serfix --version"""
+
+BOLD, DIM, GREEN, RED, CYAN = "1", "2", "32", "31", "36"
+WIDTH = 34          # lines fit the smallest iPhone upright
+
+
+def say(text=""):
+    """A line for the terminal; never fails (a closed window)."""
+    try:
+        print(text, flush=True)
+    except (OSError, ValueError):
+        pass
+
+
+def style(code, text):
+    return "\x1b[%sm%s\x1b[0m" % (code, text)
+
+
+def lines(text, how=None):
+    for line in textwrap.wrap(text, WIDTH) or [""]:
+        say(style(how, line) if how else line)
+
+
+# What to set once, before the first start (README and the page say the
+# same in more words).
+CHECKLIST = [
+    "Before you start:",
+    "",
+    "1. Developer Mode: On",
+    "   Settings › Privacy & Security",
+    "2. A loopback VPN: Connect, on Wi-Fi",
+    "3. Local Network: Allow",
+    "   (when a-Shell asks)",
+    "4. Keep a-Shell open while",
+    "   SERFIX works. Pairing, JIT",
+    "   and LiveContainer installs",
+    "   keep it running with a",
+    "   Picture in Picture.",
+]
+
+
+def read_line():
+    """A line typed in the window, None at the input's end."""
+    try:
+        line = sys.stdin.readline()
+    except (OSError, ValueError, KeyboardInterrupt):
+        return None
+    return line if line else None
+
+
+def first_start():
+    """The checklist, the first time SERFIX starts, until Return."""
+    seen = state.path("welcomed")
+    if os.path.exists(seen):
+        return
+    for i, line in enumerate(CHECKLIST):
+        say(style(BOLD + ";" + CYAN, line) if i == 0 else line)
+    say()
+    say(style(BOLD, "Press Return to open the store."))
+    read_line()
+    try:
+        state.write_private(seen, b"")
+    except OSError:
+        pass
+    say()
+
+
+def local_network_first():
+    """Before the first pairing: pairing announces SERFIX on the local
+    network, which iOS lets a-Shell do only once the user allowed it, and
+    asks that only while a-Shell is in front (rootshell's issue #10: "no
+    route"). So, unpaired and on Wi-Fi, one mDNS question to this device's
+    own Wi-Fi address makes iOS ask now; refused, the window says where to
+    allow it and waits for Return."""
+    from .pairing import flow, netinfo
+    if flow.load_record() is not None:
+        return
+    wifi = (netinfo.discover().get("wifi") or {}).get("addr")
+    if not wifi:
+        return
+    if _ask_local_network(wifi):
+        return
+    say(style(BOLD + ";" + CYAN, "Local Network"))
+    lines("Pairing needs it: tap Allow, or turn it on in Settings › Privacy & Security › Local Network.")
+    say()
+    say(style(BOLD, "Then press Return."))
+    read_line()
+    if _ask_local_network(wifi):
+        log("pair: Local Network allowed")
+    else:
+        say(style(RED, "✗ Still off: pairing cannot work."))
+    say()
+
+
+def _ask_local_network(addr):
+    from .pairing import mdns
+    question = mdns.header(0, flags=0, questions=1) + mdns.name("_remotepairing._tcp.local") + b"\x00\x0c\x00\x01"
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        s.sendto(question, (addr, mdns.PORT))
+        return True
+    except OSError as e:
+        log("pair: no Local Network access yet (%s)" % e)
+        return False
+    finally:
+        s.close()
+
+
+class Running:
+    """Where the store answers: "<port> <key>" in ~/.serfix/running, kept
+    from one run to the next (while the port is free), so a page left open,
+    or restored by a-Shell after iOS ended it, finds the next run."""
+
+    def __init__(self, port, key):
+        self.port, self.key = port, key
+
+    @classmethod
+    def load(cls):
+        parts = state.read_text("running").split()
+        try:
+            return cls(int(parts[0]), parts[1]) if len(parts) == 2 and len(parts[1]) == 32 else None
+        except ValueError:
+            return None
+
+    def save(self):
+        try:
+            state.write_private(state.path("running"), "%d %s" % (self.port, self.key))
+        except OSError:
+            pass
+
+    def url(self):
+        return "http://127.0.0.1:%d/%s/" % (self.port, self.key)
+
+    def ask(self, path, body=None, timeout=4):
+        """A JSON answer of the running store, or None."""
+        from . import http
+        try:
+            c = http.Client(timeout=timeout, fresh=True)
+            r = c.post(self.url() + path, json=body) if body is not None else c.get(self.url() + path)
+            return r.json() if r.ok else None
+        except Exception:
+            return None
+
+
+def free_port(saved):
+    def taken(p):
+        # Bound as the page's server binds (SO_REUSEADDR): the last run's
+        # closed connections on that port do not make it taken.
+        s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        try:
+            s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            s.bind(("127.0.0.1", p))
+            return False
+        except OSError:
+            return True
+        finally:
+            s.close()
+
+    if saved and not taken(saved):
+        return saved
+    while True:
+        p = 49200 + int.from_bytes(os.urandom(2), "big") % 12000
+        if p != 62078 and not taken(p):
+            return p
+
+
+def show_page(url):
+    if not ashell.show_page(url):
+        say("Open this address in a browser:")
+        say(url)
+
+
+def leave_group_folder():
+    """A command a Shortcut runs starts in a-Shell's shared App Group folder:
+    the window then stays there after SERFIX. Documents instead, where the
+    terminal starts. Whether a Shortcut ran it."""
+    try:
+        if "/Shared/AppGroup/" in os.getcwd():
+            os.chdir(os.path.dirname(state.home()))
+            return True
+    except OSError:
+        pass
+    return False
+
+
+class Progress:
+    """What Shortcuts' Execute Long Command shows of a task, and how iOS knows
+    the command still works: iOS may end a long command that reports no
+    progress (a-Shell's ExecuteLongCommandIntent, read 2026-12-11; owner,
+    1.4.1: Refresh all took too long there too). Reported from the command's
+    own thread (a-Shell's `progress` finds the command by it) at most once a
+    second: the task's step, and a count that only grows, on time's curve
+    (half at 30 s), as a task cannot say how much of it is left. Only for a
+    command a Shortcut ran, and only while a-Shell takes it."""
+    TOTAL = 100000
+
+    def __init__(self, on):
+        self.on, self.done, self.started, self.at = on, 0, time.monotonic(), 0.0
+
+    def __call__(self, task=None):
+        now = time.monotonic()
+        if not self.on or now - self.at < 1:
+            return
+        t = now - self.started
+        self.done = min(max(self.done + 1, int(self.TOTAL * t / (t + 30))), self.TOTAL - 1)
+        self.at = now
+        step = (task or {}).get("step") or (task or {}).get("title") or ""
+        self.on = ashell.progress(self.done, self.TOTAL, one_line(texts.tr(step)) if step else "")
+
+
+progress = Progress(False)
+
+
+def main(argv, restarted=False, kept=None):
+    global progress
+    os.makedirs(state.home(), exist_ok=True)
+    shortcut = leave_group_folder()
+    command = argv[0] if argv else None
+    if command in ("--version", "-V"):
+        say("serfix %s" % VERSION)
+        return 0
+    if command == "log":
+        from . import app, doctor
+        say(doctor.report(app.App(), False))
+        return 0
+    if command not in (None, "refresh", "update", "openjit") or (command == "openjit" and len(argv) < 2) \
+            or (command == "openjit" and argv[1] == "lc" and len(argv) < 3):
+        say(USAGE)
+        return 0
+    running = Running.load()
+    if command in ("refresh", "openjit"):
+        progress = Progress(shortcut)
+        progress()
+        there, busy = task_store(running)
+        if command == "refresh":
+            return refresh(there, busy)
+        if argv[1] == "lc":
+            return open_jit_lc(argv[2], argv[3] if len(argv) > 3 else None, there, busy)
+        return open_jit(argv[1], argv[2] if len(argv) > 2 else None, there, busy)
+    there = running if running and running.ask("api/ping") else None
+    if command == "update":
+        if there:
+            say(style(BOLD, "SERFIX is running:"))
+            say("it updates itself now.")
+            there.ask("api/action", {"action": "update"})
+            show_page(there.url())
+            return 0
+        return update()
+    if there and not restarted:
+        say(style(BOLD, "SERFIX is already running."))
+        show_page(there.url())
+        return 0
+    return serve(running, restarted, {} if kept is None else kept)
+
+
+def task_store(running):
+    """(the store a command's task goes to, or None: the command does it
+    itself; whether a running store is busy with a task). A store takes it
+    whose page is in front, or that runs in this very process (a Shortcut's
+    command run in a-Shell itself, not in its extension: it runs as long as
+    the command does). Behind another app, iOS stops a-Shell within seconds,
+    the task with it, and the Shortcut waited until it gave up ("The
+    operation took too long"), the task going on only once a-Shell came back
+    (owner, 1.4.1: a-Shell mini left in the app switcher). A store iOS
+    stopped answers nothing: it is asked for 1.5 s, not 4, of the Shortcut's
+    time."""
+    answer = running.ask("api/ping", timeout=1.5) if running else None
+    if answer is None:
+        return None, False
+    if answer.get("front") is not True and answer.get("pid") != os.getpid():
+        log("serfix: the running store is not in front: the task runs here")
+        return None, answer.get("busy") is True
+    return running, answer.get("busy") is True
+
+
+def busy_there(busy, failing):
+    if busy:
+        say(texts.sentences(failing, "SERFIX is busy with another task."))
+    return busy
+
+
+def open_jit(name, script, there, busy):
+    """`serfix openjit APP [script]`: a Shortcut on the Home Screen opens
+    an app with JIT, through the running store or here. Here, a served app is
+    served until it detaches or quits before the command ends (a Shortcut's
+    window keeps it)."""
+    from . import app as app_mod
+    from .device import jit
+    e = app_mod.installed_app(name)
+    failing = app_mod.ended("JIT for %s" % (e.name if e else name), False)
+    if e is None:
+        say(texts.sentences(failing, "SERFIX did not install it."))
+        return 1
+    if script is not None and not jit.known(script):
+        say(USAGE)
+        return 1
+    if busy_there(busy, failing):
+        return 1
+    if there:
+        return follow_there(there, {"action": "jit", "bundle_id": e.bundle_id, "name": e.name, "script": script or ""},
+                            failing)
+    return jit_here("JIT for %s" % e.name, lambda a: a.enable_jit(e.bundle_id, script), failing)
+
+
+def open_jit_lc(bundle_id, script, there, busy):
+    """`serfix openjit lc APP [script]`: an app inside LiveContainer, by its
+    identifier, opened with JIT at once (no page, no LiveContainer screen)."""
+    from . import app as app_mod, lcapps
+    from .device import jit
+    known = next((a for a in (lcapps.saved() or {"apps": []})["apps"]
+                  if a["bundle_id"].lower() == bundle_id.lower()), None)
+    name = known["name"] if known else bundle_id
+    failing = app_mod.ended("JIT for %s" % name, False)
+    if script is not None and not jit.known(script):
+        say(USAGE)
+        return 1
+    if busy_there(busy, failing):
+        return 1
+    if there:
+        return follow_there(there, {"action": "jit", "lc": True, "bundle_id": bundle_id, "name": name,
+                                    "script": script or ""}, failing)
+    return jit_here("JIT for %s" % name, lambda a: a.enable_jit_lc(bundle_id, script), failing)
+
+
+def jit_here(title, job, failing):
+    """JIT without a running store: a served app is served until it detaches
+    or quits before the command ends (a Shortcut's window keeps it)."""
+    from . import app as app_mod
+    from .device import jit
+    held.start()
+    store = app_mod.App()
+    store.spawn(title, None, job)
+    code = follow_here(store, failing)
+    for t in jit.serving():
+        while t.is_alive():     # served for as long as the app runs: a report every 10 s is enough
+            progress(store.snapshot().get("task"))
+            t.join(10)
+    return code
+
+
+def update():
+    from . import update as updater
+    try:
+        version = updater.download_and_replace(lambda step: say(step))
+    except RuntimeError as e:
+        say(style(RED, "✗ %s" % e))
+        return 1
+    if version is None:
+        say("SERFIX %s is the newest." % VERSION)
+    else:
+        say(style(GREEN, "✓") + " " + style(BOLD, "Updated to %s." % version))
+        say("Type serfix to open it.")
+    return 0
+
+
+def one_line(text):
+    return " ".join(str(text).split())
+
+
+def ended(task, failing, asked=None):
+    """The answer of a task the command followed, in one plain line in the
+    page's language (a Shortcut gets the command's output, and can show it
+    as a notification: owner, 1.2.4-alpha.1 and 1.4.0-alpha.1); whether it
+    went well. A failure says its title as it ended, then why."""
+    error = task.get("error") or ""
+    if asked:
+        say(texts.sentences(failing, "%s needs an answer on SERFIX's page. Open SERFIX and try there." % texts.tr(asked)))
+    elif error:
+        say(one_line(texts.sentences(task.get("title") or failing, error)))
+    else:
+        say(one_line(texts.tr(task.get("step") or "Done.")))
+    return not error and not asked
+
+
+def follow_here(store, failing):
+    """A task of a store without the page (no store ran): its answer. A
+    question it asks (a certificate to revoke, an App ID to reuse) needs the
+    page: it is answered with Cancel and said."""
+    asked = None
+    while True:
+        time.sleep(0.3)
+        snapshot = store.snapshot()
+        progress(snapshot.get("task"))
+        q = snapshot.get("question")
+        if q:
+            asked = q.get("title") or "A question"
+            store.answer(q["id"], None)
+        task = snapshot.get("task")
+        if task and task.get("done"):
+            return 0 if ended(task, failing, asked) else 1
+
+
+def follow_there(r, request, failing):
+    """A task of the running store (in front, or in this process): started
+    there, its answer here; its page shows a question it asks. A store that
+    stops answering (a-Shell left meanwhile) is waited for 20 s, not 85."""
+    if (r.ask("api/action", request, timeout=8) or {}).get("ok") is not True:
+        say(texts.sentences(failing, "SERFIX did not answer."))
+        return 1
+    lost, asked = 0, False
+    while True:
+        time.sleep(0.5)
+        snapshot = r.ask("api/state?hidden", timeout=4)
+        if snapshot is None:
+            lost += 1
+            if lost == 4:
+                say(texts.sentences(failing, "SERFIX stopped answering."))
+                return 1
+            continue
+        lost = 0
+        progress(snapshot.get("task"))
+        if snapshot.get("question") and not asked:
+            asked = True
+            show_page(r.url())
+        task = snapshot.get("task")
+        if task and task.get("done"):
+            return 0 if ended(task, failing) else 1
+
+
+def refresh(there, busy):
+    """`serfix refresh`: Refresh all, by the running store (`there`), else
+    here without the page (the Refresh all Shortcut, docs/shortcut.md; in the
+    background too, where a-Shell gives the output to Shortcuts)."""
+    from . import app
+    failing = app.ended("Refreshing all apps", False)
+    if busy_there(busy, failing):
+        return 1
+    if there:
+        return follow_there(there, {"action": "refresh_all"}, failing)
+    log("serfix %s refreshing all apps, without the page" % VERSION)
+    held.start()
+    store = app.App()
+    store.spawn("Refreshing all apps", None, lambda a: a.refresh_all())
+    return follow_here(store, failing)
+
+
+def read_lines(lines):
+    """The window's lines into `lines`, then None at the input's end."""
+    while True:
+        line = read_line()
+        lines.put(line)
+        if line is None:
+            return
+
+
+def serve(saved, restarted, kept):
+    """The store: serves the page until it is quit (Options › Quit, quit or
+    Ctrl-C in its window) or updated (then main() answers UPDATED). The
+    window's lines come from one reader kept across builds (launcher.py): a
+    reader of the build before would take a Return meant for this one."""
+    from . import app as app_mod
+    from . import web
+    if not restarted:
+        say(style(BOLD, "SERFIX %s" % VERSION))
+        say()
+        first_start()
+        local_network_first()
+    port = free_port(saved.port if saved else None)
+    running = Running(port, saved.key if saved else os.urandom(16).hex())
+    held.start()
+    store = app_mod.App()
+    events = queue.Queue()
+    store.on_updated = lambda: events.put("updated")
+    server = web.Web(store, port, running.key, lambda: events.put("quit"))
+    try:
+        server.start()
+    except OSError as e:
+        say("Cannot serve the page on port %d: %s" % (port, e))
+        return 1
+    running.save()
+    threading.Thread(target=server.watch, daemon=True, name="watch").start()
+    log("serfix %s %s on port %d" % (VERSION, "started again" if restarted else "starting", port))
+    moved = restarted and saved is not None and saved.port != port
+    if moved:
+        # The page waits at the last build's address: it is sent to this one.
+        log("serfix: port %d was taken; the page moves to %d" % (saved.port, port))
+    if moved or not restarted:
+        show_page(running.url())
+    if not restarted:
+        say(style(GREEN, "▶") + " " + style(BOLD, "SERFIX runs in this window."))
+        say(style(DIM, "Type quit to close it, log for"))
+        say(style(DIM, "its log."))
+    store.refresh_catalog()
+
+    typed = kept.get("lines")
+    if typed is None:
+        typed = kept["lines"] = queue.Queue()
+        threading.Thread(target=read_lines, args=(typed,), daemon=True, name="stdin").start()
+    try:
+        while True:
+            try:
+                event = events.get(timeout=0.3)
+                break
+            except queue.Empty:
+                pass
+            try:
+                line = typed.get_nowait()
+            except queue.Empty:
+                continue
+            # "quit" quits, "log" prints the log, other words get a hint; an
+            # empty line and the input's end do nothing.
+            if line is None:
+                continue
+            word = line.strip()
+            if not word:
+                continue
+            if word in ("q", "quit", "exit"):
+                event = "quit"
+                break
+            if word in ("log", "serfix log", "baristore log"):
+                from . import doctor
+                say(doctor.report(store, False))
+            else:
+                lines("SERFIX runs here: quit closes it, log prints its log.")
+    except KeyboardInterrupt:
+        event = "quit"
+    server.stop()
+    store._drop_session(wait=False)
+    held.stop()
+    if event == "updated":
+        say(style(GREEN, "✓") + " SERFIX updated; starting it.")
+        return UPDATED
+    log("quit")
+    say("SERFIX closed. Type serfix to open it again.")
+    return 0

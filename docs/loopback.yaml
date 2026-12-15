@@ -1,0 +1,13 @@
+# SERFIX's loopback VPN for Clash Mi: what the device sends to 10.7.0.1 comes back to it
+# (mihomo's tun.loopback-address); everything else goes on as it is. https://github.com/xXLABZXx/serfix-installer
+mode: rule
+# No proxy: Clash Mi takes a profile only if it has this key.
+proxies: []
+rules:
+  - MATCH,DIRECT
+tun:
+  enable: true
+  stack: gvisor
+  auto-route: true
+  loopback-address:
+    - 10.7.0.1
