@@ -60,5 +60,13 @@ rm -rf "$WORK"
 if [ "$ok" = 1 ]; then
   rm -rf "$DOCS/BariStore/pair.py" "$DOCS/BariStore/page.html" "$DOCS/BariStore/pairing"
   python3 "$DOCS/bin/serfix" --version
-  echo "Installed. Type serfix and press Return to open SERFIX."
+  echo "Installed. Opening SERFIX..."
+  # Auto-open the installer UI (Delta-style): stdin is this pipe, so hand
+  # SERFIX the terminal when there is one, else /dev/null (the page is the
+  # UI; typed quit/log just will not work in that window).
+  if [ -r /dev/tty ]; then
+    python3 "$DOCS/bin/serfix" < /dev/tty
+  else
+    python3 "$DOCS/bin/serfix" < /dev/null
+  fi
 fi
