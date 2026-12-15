@@ -2591,7 +2591,7 @@ function advancedHtml(app, p) {
   const a = p.kind === "app" ? app : null;
   const versions = !a ? "" : `${lab(a.versions.length > 1 ? t("Choose a version") : t("Version"))}${batched(a.versions.map((x, i) => ({ x, i })), p, ({ x, i }) => `<div class="choice ${i === p.v ? "on" : ""}" role="button" data-i="${i}" onclick="pickVersion(+this.dataset.i)">
       <div class="radio"></div><div class="grow"><div class="b">${esc(channelName(a, x))} <span class="muted" style="font-weight:400">${esc(versionOf(a, x))}</span></div>
-      <div class="muted small" dir="auto">${esc(x.source)}${x.date ? " · " + esc(String(x.date).slice(0, 10)) : ""}${x.size ? " · " + Math.round(x.size / 1e6) + " MB" : ""}</div>
+      <div class="muted small" dir="auto">${esc(x.source)}${x.date ? " · " + esc(String(x.date).slice(0, 10)) : ""}${x.size ? " · " + fmtSize(x.size) : ""}</div>
       ${x.warning ? `<div class="note">${esc(tr(x.warning))}</div>` : ""}</div></div>`)}`;
   const choice = (c) => `<div class="choice ${c.id === picked.id ? "on" : ""}" role="button" data-id="${esc(c.id)}" onclick="pickChoice(this.dataset.id)">
       <div class="radio"></div><div class="grow"><div class="b ell">${esc(c.title)}</div>
@@ -2744,7 +2744,7 @@ VIEWS.app = (p) => {
   return installBar(a, p, v?.version) + installHead(a, p, { title: v?.app_name || a.name, sub: a.developer || shortText(a), version: v?.version, lc: "installToLc()" })
     + (v?.warning ? `<div class="notice">${esc(tr(v.warning))}</div>` : "")
     + (tooOld(v?.min_os) ? `<div class="notice bad">${t("This version needs iOS {0}; this device has {1}.", esc(v.min_os), esc(S.ios))}</div>` : "")
-    + `<div class="facts">${fact(t("Version"), v?.version || "—")}${fact(t("Size"), v?.size ? Math.round(v.size / 1e6) + " MB" : "—")}
+    + `<div class="facts">${fact(t("Version"), v?.version || "—")}${fact(t("Size"), v?.size ? fmtSize(v.size) : "—")}
       ${fact(t("Extensions"), ext)}${fact(t("Source"), v?.source || "")}</div>`
     + (shots.length ? `<div class="shots">${shots.map((u, i) => `<div class="pic${shownPics.has(u) ? "" : " loading"}" role="button" onclick="openViewer(${i})">${pic(u, true)}</div>`).join("")}</div>` : "")
     + (desc ? `<div class="desc${p.more ? " open" : ""}"><p dir="auto">${esc(desc.slice(0, 4000))}</p>
@@ -2873,7 +2873,7 @@ VIEWS.local = (p) => {
   const ipa = p.ipa, app = { name: ipa.name, icon_url: ipa.icon_url, bundle_id: ipa.bundle_id };
   const info = p.info, fact = (k, val) => `<div><div class="k">${k}</div><div class="v" dir="auto">${esc(val)}</div></div>`;
   return installBar(app, p, ipa.version) + installHead({ ...ipa, ...app }, p, { title: ipa.name, sub: ipa.bundle_id, version: ipa.version, lc: "installLocalToLc()" })
-    + `<div class="facts">${fact(t("Version"), ipa.version || "—")}${fact(t("Size"), Math.round(ipa.size / 1e6) + " MB")}
+    + `<div class="facts">${fact(t("Version"), ipa.version || "—")}${fact(t("Size"), fmtSize(ipa.size))}
       ${fact(t("Extensions"), info?.extensions ? String(info.extensions) : t("None"))}</div>`
     + advanced(ipa, p);
 };
@@ -3773,7 +3773,8 @@ async function copyLog() {
 
 // ---------------------------------------------------------------- storage and about
 let cacheBytes = null, ipaBytes = null;
-const mb = (bytes) => `<span dir="ltr">${Math.round(bytes / 1e6)} MB</span>`;
+const fmtSize = (bytes) => bytes < 1e6 ? Math.max(1, Math.round(bytes / 1e3)) + " KB" : (bytes / 1e6).toFixed(bytes < 1e7 ? 1 : 0) + " MB";
+const mb = (bytes) => `<span dir="ltr">${fmtSize(bytes)}</span>`;
 async function loadCacheSize() { const r = await act("cache_size"); if (r.ok) { cacheBytes = r.cache; ipaBytes = r.ipas; render(); } }
 OPEN.storage = () => loadCacheSize();
 async function clearFiles(action) { const r = await act(action); toast(r.message, !r.ok); loadCatalog(); loadCacheSize(); }
