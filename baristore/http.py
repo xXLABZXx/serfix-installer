@@ -41,7 +41,12 @@ def _tls_context():
         except (ImportError, OSError):
             pass
     for name in ("AppleRootCA.cer", "AppleRootCAG3.cer"):
-        ctx.load_verify_locations(cadata=pkgutil.get_data(__package__, "certs/" + name))
+        try:
+            data = pkgutil.get_data(__package__, "certs/" + name)
+        except OSError:
+            # Text-only package: the base64 copy of the same certificate.
+            data = base64.b64decode(pkgutil.get_data(__package__, "certs/" + name + ".b64"))
+        ctx.load_verify_locations(cadata=data)
     return ctx
 
 
