@@ -70,6 +70,9 @@ def cause(e):
         return "DNS lookup failed (%s)" % (e.strerror or e)
     if isinstance(e, (socket.timeout, TimeoutError)):
         return "it did not answer in time"
+    if isinstance(e, OSError) and e.errno in (51, 65, 101, 113):   # ENETUNREACH / EHOSTUNREACH
+        return ("no route to the internet — check Wi-Fi, and if a loopback VPN is on, "
+                "its profile must only route 10.7.0.1 (turn the VPN off and on)")
     if isinstance(e, ConnectionRefusedError):
         return "connection refused"
     if isinstance(e, ConnectionResetError):

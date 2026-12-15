@@ -162,12 +162,12 @@ def client():
 
 
 def get(c, url, accept):
-    """A GET tried again (after 1 s, then 3 s) when it got no answer at all or
+    """A GET tried again (after 1 s, 3 s, then 7 s) when it got no answer at all or
     a server error: a connection can get lost (back from the background
     especially), and a source that failed at once answered a moment later
     (owner, 1.1.0). A request that timed out is not tried again. Raises
     HttpError naming the cause."""
-    for wait in (1, 3, None):
+    for wait in (1, 3, 7, None):
         try:
             r = c.get(url, headers={"Accept": accept})
             if r.status < 500 or wait is None:
@@ -373,6 +373,8 @@ def refresh():
                 return dict(v, source_url=s["url"], channel="" if v.get("channel") == "stable" else v.get("channel", ""))
             apps = [dict(a, versions=[kept_version(v) for v in a["versions"] if mine(v.get("source_url", ""))])
                     for a in cached if any(mine(v.get("source_url", "")) for v in a.get("versions", []))]
+            if apps:
+                s["error"] = doc + " — " + "showing the last saved list"
             found = [n for n in old_news if n.get("source_url") == s["url"]]
         # One identifier is one source (AltStore adds a source once by it): a
         # second address of it is kept as the first's (`also`), not listed.
@@ -555,10 +557,16 @@ def download(v, progress):
     # Only a checked download is ever put there.
     if os.path.exists(path) and (not v["sha256"] or file_sha256(path) == v["sha256"].lower()) and whole_zip(path):
         return path
-    try:
-        r = client().get(v["url"], timeout=1800)
-    except http.HttpError as e:
-        raise RuntimeError("download failed: %s" % e) from e
+    r = None
+    for wait in (2, 6, None):
+        try:
+            r = client().get(v["url"], timeout=1800)
+            break
+        except http.HttpError as e:
+            if e.timeout or wait is None:
+                raise RuntimeError("download failed: %s" % e) from e
+            log("store: download %s: %s; trying again in %d s" % (v["url"], e, wait))
+            time.sleep(wait)
     if not r.ok:
         r.read()
         raise RuntimeError("download failed: HTTP %d" % r.status)

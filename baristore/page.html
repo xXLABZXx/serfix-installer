@@ -29,6 +29,10 @@
 
 * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
 html { -webkit-text-size-adjust: 100%; touch-action: manipulation; background: var(--bg); }
+body::before { content: ""; position: fixed; inset: 0; z-index: -1; pointer-events: none;
+  background: radial-gradient(560px 340px at 85% -60px, rgba(224,16,154,.20), transparent 65%),
+    radial-gradient(520px 360px at -10% 12%, rgba(123,47,247,.16), transparent 65%),
+    radial-gradient(700px 420px at 50% 115%, rgba(255,43,79,.10), transparent 65%), #000; }
 html, body { margin: 0; background: var(--bg); color: var(--text);
   font: 16px/1.35 Inter, -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif; -webkit-font-smoothing: antialiased; }
 body { padding-bottom: calc(100px + env(safe-area-inset-bottom)); }
@@ -64,9 +68,11 @@ body.bare #bar { margin: 0 auto; }
    1.4.0-alpha.1: "Öne Çıkanlar" went onto two lines). */
 .large { display: flex; align-items: center; gap: 8px; padding: calc(12px + env(safe-area-inset-top)) 20px 6px; }
 .large h1 { white-space: nowrap; overflow: hidden; }
-.large h1, h1.ptitle { flex: 1; min-width: 0; margin: 0; font-size: 32px; font-weight: 750; letter-spacing: -.025em; line-height: 1.15; }
+.large h1, h1.ptitle { flex: 1; min-width: 0; margin: 0; font-size: 32px; font-weight: 800; letter-spacing: -.025em; line-height: 1.15; }
+.large h1 { background: linear-gradient(92deg, #fff 30%, #FF8FB5 62%, #C77DFF); -webkit-background-clip: text; background-clip: text; color: transparent; }
 h1.ptitle { padding: 2px 20px 6px; }
-.circ { position: relative; width: 38px; height: 38px; border-radius: 50%; display: grid; place-items: center; background: var(--chip); color: var(--acc);
+.circ { position: relative; width: 38px; height: 38px; border-radius: 50%; display: grid; place-items: center; background: rgba(255,255,255,.07);
+  box-shadow: inset 0 0 0 1px rgba(255,255,255,.10); color: var(--acc);
   flex: none; }
 .circ svg.i { width: 20px; height: 20px; }
 .circ .cdot { position: absolute; top: 1px; inset-inline-end: 1px; width: 10px; height: 10px; border-radius: 50%; background: var(--bad);
@@ -77,7 +83,8 @@ h1.ptitle { padding: 2px 20px 6px; }
 #bar[hidden] { display: none; }
 .navgap, .nav { height: calc(50px + env(safe-area-inset-top)); }
 .nav { position: relative; display: flex; align-items: center; gap: 6px; padding: calc(4px + env(safe-area-inset-top)) 8px 4px;
-  background: var(--bg); transition: box-shadow .2s; }
+  background: transparent; transition: box-shadow .2s, background-color .2s; }
+.nav.lined { background: rgba(5,5,8,.72); -webkit-backdrop-filter: blur(18px) saturate(1.5); backdrop-filter: blur(18px) saturate(1.5); }
 .nav.lined { box-shadow: 0 .5px 0 var(--line); }
 .back { display: flex; align-items: center; color: var(--acc); font-size: 17px; padding: 6px 8px 6px 0; max-width: 40%; min-width: 0; }
 .back svg.i { width: 28px; height: 28px; stroke-width: 2.2; }
@@ -88,7 +95,8 @@ h1.ptitle { padding: 2px 20px 6px; }
 .nav .end { margin-inline-start: auto; display: flex; gap: 8px; align-items: center; }
 .nav .late { opacity: 0; transform: scale(.8); transition: opacity .2s, transform .35s var(--bounce); pointer-events: none; }
 .nav.lined .late { opacity: 1; transform: none; pointer-events: auto; }
-h2.sec { display: flex; align-items: baseline; gap: 8px; margin: 0; padding: 22px 20px 8px; font-size: 22px; font-weight: 720; letter-spacing: -.02em; }
+h2.sec { display: flex; align-items: center; gap: 10px; margin: 0; padding: 24px 20px 10px; font-size: 22px; font-weight: 760; letter-spacing: -.02em; }
+h2.sec::before { content: ""; width: 4px; height: 20px; border-radius: 2px; background: var(--grad); box-shadow: 0 0 12px rgba(224,16,154,.55); flex: none; }
 h2.sec .all { margin-inline-start: auto; font-size: 16px; font-weight: 500; color: var(--acc); }
 .lab { font-size: 13px; color: var(--muted); padding: 20px 32px 6px; text-transform: uppercase; letter-spacing: .01em; }
 .foot { font-size: 13px; color: var(--muted); padding: 7px 32px 0; }
@@ -101,7 +109,8 @@ h2.sec .all { margin-inline-start: auto; font-size: 16px; font-weight: 500; colo
 [dir="rtl"] .notice.bad { box-shadow: inset -3px 0 0 var(--bad); }
 
 /* ---------------------------------------------------------------- lists */
-.card { background: var(--card); border: 1px solid var(--line); border-radius: 20px; margin: 0 16px; overflow: hidden; }
+.card { background: var(--card); border: 1px solid var(--line); border-radius: 20px; margin: 0 16px; overflow: hidden;
+  box-shadow: 0 10px 28px rgba(0,0,0,.35), inset 0 1px 0 rgba(255,255,255,.05); }
 .card + .card { margin-top: 12px; }
 .li { display: flex; align-items: center; gap: 12px; width: 100%; min-height: 50px; padding: 10px 16px; position: relative; text-align: start; }
 .li + .li::before, .li + .more::before { content: ""; position: absolute; top: 0; inset-inline-start: var(--sep, 16px); inset-inline-end: 0; height: .5px; background: var(--line); }
@@ -141,7 +150,9 @@ h2.sec .all { margin-inline-start: auto; font-size: 16px; font-weight: 500; colo
 .li.act .t { color: var(--acc); }
 .chev { width: 16px; height: 16px; color: var(--muted); opacity: .75; stroke-width: 2.4; }
 [dir="rtl"] .chev, [dir="rtl"] .back svg.i { transform: scaleX(-1); }
-.sq { width: 30px; height: 30px; border-radius: 8px; display: grid; place-items: center; color: #fff; flex: none; }
+.sq { width: 30px; height: 30px; border-radius: 9px; display: grid; place-items: center; color: #fff; flex: none;
+  box-shadow: inset 0 0 0 .5px rgba(255,255,255,.22), inset 0 1px 0 rgba(255,255,255,.25), 0 3px 10px rgba(224,16,154,.28); }
+img.sq { object-fit: cover; background: #000; }
 .sq svg.i { width: 18px; height: 18px; stroke-width: 2.1; }
 .tag { font-size: 12px; color: var(--muted); font-weight: 400; margin: 0 6px; }
 .chips { display: flex; gap: 6px; flex-wrap: wrap; }
@@ -154,10 +165,10 @@ h2.sec .all { margin-inline-start: auto; font-size: 16px; font-weight: 500; colo
 .get { flex: none; min-width: 74px; height: 30px; padding: 0 15px; border-radius: 999px; background: var(--soft); color: var(--acc);
   font-weight: 750; font-size: 15px; display: inline-flex; align-items: center; justify-content: center; gap: 4px; white-space: nowrap; }
 .get svg.i { width: 16px; height: 16px; stroke-width: 2.2; }
-.get.fill { background: var(--grad); color: #fff; }
+.get.fill { background: var(--grad); color: #fff; box-shadow: 0 5px 16px rgba(224,16,154,.42), inset 0 1px 0 rgba(255,255,255,.28); }
 .btn { display: flex; align-items: center; justify-content: center; gap: 8px; width: 100%; min-height: 50px; padding: 12px 18px;
-  border-radius: 999px; font-weight: 650; font-size: 17px; text-align: center; color: #fff;
-  background: var(--grad); }
+  border-radius: 999px; font-weight: 700; font-size: 17px; text-align: center; color: #fff;
+  background: var(--grad); box-shadow: 0 8px 24px rgba(224,16,154,.40), inset 0 1px 0 rgba(255,255,255,.28); }
 .btn.sec { background: var(--chip); color: var(--text); }
 .btn.bad { background: var(--chip); color: var(--bad); }
 .btn:disabled { opacity: .5; }
@@ -186,7 +197,7 @@ select.pick { appearance: none; -webkit-appearance: none; font-size: 15px; color
 .switch span::after { content: ""; position: absolute; top: 2px; inset-inline-start: 2px; width: 27px; height: 27px; border-radius: 999px;
   background: #fff; box-shadow: 0 2px 6px rgba(0,0,0,.2), 0 0 0 .5px rgba(0,0,0,.04);
   transition: transform .45s var(--bounce), width .25s var(--spring); }
-.switch input:checked + span { background: var(--good); }
+.switch input:checked + span { background: linear-gradient(90deg, #FF2B4F, #E0109A); }
 .switch input:checked + span::after { transform: translateX(20px); }
 [dir="rtl"] .switch input:checked + span::after { transform: translateX(-20px); }
 .switch input:disabled + span { opacity: .45; }
@@ -196,7 +207,7 @@ select.pick { appearance: none; -webkit-appearance: none; font-size: 15px; color
 .seg { display: flex; padding: 2px; border-radius: 10px; background: var(--chip); margin: 0 16px; }
 .seg button { flex: 1; min-width: 0; padding: 7px 6px; border-radius: 8px; font-size: 14px; font-weight: 600; text-align: center;
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis; transition: background-color .2s, box-shadow .2s; }
-.seg button.on { background: var(--card); box-shadow: 0 1px 3px rgba(0,0,0,.12), 0 0 0 .5px rgba(0,0,0,.04); }
+.seg button.on { background: var(--grad); color: #fff; box-shadow: 0 4px 14px rgba(224,16,154,.38); }
 .choice { display: flex; gap: 12px; align-items: flex-start; width: 100%; padding: 12px 14px; margin-top: 8px; border-radius: 18px;
   background: var(--card); box-shadow: inset 0 0 0 1px var(--line); text-align: start; }
 .choice.on { box-shadow: inset 0 0 0 2px var(--acc); background: var(--soft); }
@@ -212,9 +223,10 @@ select.pick { appearance: none; -webkit-appearance: none; font-size: 15px; color
 input.picker { position: fixed; left: -9999px; top: 0; opacity: 0; }
 
 /* ---------------------------------------------------------------- app icons and pictures */
-.icon { position: relative; flex: none; width: 56px; height: 56px; border-radius: 13px; overflow: hidden; display: grid; place-items: center;
-  background: var(--grad); color: #fff; font-weight: 700; font-size: 22px; }
-.icon img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; background: var(--card); }
+.icon { position: relative; flex: none; width: 56px; height: 56px; border-radius: 14px; overflow: hidden; display: grid; place-items: center;
+  background: #000; color: #fff; font-weight: 700; font-size: 22px; box-shadow: 0 4px 14px rgba(0,0,0,.45), inset 0 0 0 .5px rgba(255,255,255,.14); }
+.icon img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; background: #000; }
+.icon img.fb { background: #000; }
 .icon::before { content: ""; position: absolute; inset: 0; border-radius: inherit; box-shadow: inset 0 0 0 .5px rgba(0,0,0,.12); z-index: 1; pointer-events: none; }
 .i30 { width: 30px; height: 30px; border-radius: 7px; font-size: 13px; }
 .i44 { width: 44px; height: 44px; border-radius: 10px; font-size: 18px; }
@@ -253,8 +265,9 @@ img.fade.ok { opacity: 1; }
 .carousel::-webkit-scrollbar, .shelf::-webkit-scrollbar, .shots::-webkit-scrollbar, .chiprow::-webkit-scrollbar { display: none; }
 .carousel { gap: 12px; padding: 4px 20px 0; scroll-padding: 0 20px; }
 .hero { flex: none; width: min(340px, calc(100vw - 56px)); height: 214px; border-radius: 28px; padding: 18px; color: #fff; display: flex;
+  border: 1px solid rgba(255,255,255,.16); box-shadow: 0 16px 40px rgba(224,16,154,.28), inset 0 1px 0 rgba(255,255,255,.22);
   flex-direction: column; position: relative; overflow: hidden; scroll-snap-align: start; cursor: pointer; text-align: start; }
-.hero .glyph { position: absolute; inset-inline-end: -26px; top: -22px; width: 172px; height: 172px; border-radius: 40px; opacity: .2;
+.hero .glyph { position: absolute; inset-inline-end: -26px; top: -22px; width: 172px; height: 172px; border-radius: 40px; opacity: .34;
   transform: rotate(14deg); background: none; }
 .hero .glyph::before { content: none; }
 .eyebrow { font-size: 12px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; color: var(--muted); }
@@ -263,7 +276,7 @@ img.fade.ok { opacity: 1; }
 .hero p { color: rgba(255,255,255,.84); font-size: 15px; margin: 2px 0 0; max-width: 78%; position: relative;
   display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 .hero .bot { margin-top: auto; display: flex; align-items: center; gap: 12px; position: relative; }
-.hero .get { background: rgba(255,255,255,.95); color: #0E2260; }
+.hero .get { background: #fff; color: #C40E63; box-shadow: 0 5px 16px rgba(0,0,0,.30); }
 .dots { display: flex; gap: 6px; justify-content: center; padding: 10px 0 0; }
 .dots i { width: 6px; height: 6px; border-radius: 3px; background: var(--line); transition: width .3s var(--spring), background-color .3s; }
 .dots i.on { width: 18px; background: var(--acc); }
@@ -278,7 +291,7 @@ img.fade.ok { opacity: 1; }
 .chiprow { gap: 8px; padding: 2px 20px 10px; scroll-snap-type: none; }
 .chiprow button { flex: none; padding: 7px 14px; border-radius: 999px; background: var(--chip); font-size: 14px; font-weight: 600; color: var(--muted);
   transition: background-color .2s, color .2s; }
-.chiprow button.on { background: var(--acc); color: var(--bg); }
+.chiprow button.on { background: var(--grad); color: #fff; box-shadow: 0 4px 14px rgba(224,16,154,.38); }
 
 /* ---------------------------------------------------------------- an app's page */
 .dhead { display: flex; gap: 16px; padding: 4px 20px 0; }
@@ -377,8 +390,16 @@ img.fade.ok { opacity: 1; }
 
 /* ---------------------------------------------------------------- options */
 .acct { display: flex; align-items: center; gap: 14px; width: 100%; padding: 14px 16px; text-align: start; }
-.avatar { width: 58px; height: 58px; border-radius: 50%; display: grid; place-items: center; color: #fff; font-weight: 700; font-size: 22px;
-  background: var(--grad); flex: none; }
+.avatar { width: 58px; height: 58px; border-radius: 50%; display: grid; place-items: center; color: #fff; font-weight: 750; font-size: 22px;
+  background: var(--grad); flex: none; box-shadow: 0 6px 20px rgba(224,16,154,.45), inset 0 0 0 2px rgba(255,255,255,.28); }
+.avatar.big { width: 76px; height: 76px; font-size: 29px; }
+.plan { display: inline-flex; align-items: center; padding: 2px 9px; border-radius: 999px; font-size: 12px; font-weight: 700;
+  background: var(--soft); color: #FF8FB5; box-shadow: inset 0 0 0 1px rgba(255,92,138,.40); white-space: nowrap; }
+.profile { display: flex; flex-direction: column; align-items: center; text-align: center; padding: 22px 18px 18px; gap: 3px;
+  background: radial-gradient(320px 170px at 50% -40px, rgba(224,16,154,.30), transparent 70%); }
+.profile .nm { font-size: 23px; font-weight: 780; letter-spacing: -.02em; margin-top: 10px; }
+.profile .em { color: var(--muted); font-size: 15px; }
+.profile .chips { display: flex; gap: 6px; flex-wrap: wrap; justify-content: center; margin-top: 9px; }
 .sctabs, .sccards { position: relative; display: flex; overflow-x: auto; scrollbar-width: none; padding: 0 16px; }
 .sctabs::-webkit-scrollbar, .sccards::-webkit-scrollbar { display: none; }
 /* Their scrolling is measured from the left: in Arabic the row stays left to right, its texts right to left. */
@@ -386,7 +407,7 @@ img.fade.ok { opacity: 1; }
 [dir="rtl"] .sctabs > *, [dir="rtl"] .sccards > * { direction: rtl; }
 .sctabs { gap: 8px; margin-top: 10px; }
 .sctabs button { flex: none; font-weight: 600; font-size: 15px; padding: 8px 14px; border-radius: 999px; background: var(--chip); }
-.sctabs button[aria-selected="true"] { background: var(--acc); color: var(--bg); }
+.sctabs button[aria-selected="true"] { background: var(--grad); color: #fff; box-shadow: 0 4px 14px rgba(224,16,154,.38); }
 .sccards { align-items: stretch; gap: 12px; scroll-snap-type: x mandatory; scroll-padding: 0 16px; margin-top: 12px; padding-bottom: 6px; }
 .shortcut { flex: none; width: min(420px, calc(100% - 24px)); scroll-snap-align: start; background: var(--card); border-radius: 22px; padding: 16px; }
 .shortcut h3 { margin: 0 0 4px; font-size: 17px; }
@@ -421,7 +442,7 @@ img.fade.ok { opacity: 1; }
 .steps { display: flex; gap: 6px; margin-inline-start: auto; }
 .steps i { width: 8px; height: 8px; border-radius: 4px; background: var(--line); transition: width .35s var(--spring), background-color .3s; }
 .steps i.done { background: var(--acc); opacity: .45; }
-.steps i.on { width: 24px; background: var(--acc); }
+.steps i.on { width: 24px; background: var(--grad); box-shadow: 0 0 10px rgba(224,16,154,.6); }
 .setup h1 { font-size: 30px; font-weight: 780; letter-spacing: -.025em; line-height: 1.15; margin: 20px 0 0; }
 .setup .lead { color: var(--muted); font-size: 16px; margin: 6px 0 0; }
 .setup .card, .setup .notice, .setup .seg { margin-left: 0; margin-right: 0; }
@@ -438,7 +459,8 @@ select:focus, select:focus-visible { outline: none; }
 .setup .field { margin-top: 10px; }
 .setup .card .field { margin-top: 0; }
 .status { display: flex; align-items: center; gap: 12px; }
-.donemark { width: 84px; height: 84px; border-radius: 50%; margin: 12vh auto 0; display: grid; place-items: center; color: #fff; background: var(--good);
+.donemark { width: 84px; height: 84px; border-radius: 50%; margin: 12vh auto 0; display: grid; place-items: center; color: #fff;
+  background: var(--grad); box-shadow: 0 12px 34px rgba(224,16,154,.50);
   animation: pop .5s var(--bounce) both; }
 .donemark svg.i { width: 44px; height: 44px; stroke-width: 2.6; }
 .status .sq { border-radius: 50%; }
@@ -471,8 +493,10 @@ ol.how li { margin: 5px 0; }
 
 /* ---------------------------------------------------------------- the tab bar, floating; an iPad's sidebar */
 #tabs { position: fixed; z-index: 20; left: 0; right: 0; margin: 0 auto; bottom: calc(12px + env(safe-area-inset-bottom));
-  width: min(360px, calc(100% - 28px)); height: 62px; padding: 5px; border-radius: 999px; display: flex; background: var(--bar);
-  box-shadow: var(--float); touch-action: none; user-select: none; -webkit-user-select: none; }
+  width: min(360px, calc(100% - 28px)); height: 62px; padding: 5px; border-radius: 999px; display: flex;
+  background: rgba(14,14,20,.68); -webkit-backdrop-filter: blur(20px) saturate(1.6); backdrop-filter: blur(20px) saturate(1.6);
+  box-shadow: var(--float), 0 0 24px rgba(224,16,154,.16); border: 1px solid rgba(255,255,255,.10);
+  touch-action: none; user-select: none; -webkit-user-select: none; }
 #tabs[hidden] { display: none; }
 body.deep #tabs:not(.sink), body.typing #tabs, body.typing #actbox { visibility: hidden; }
 #tabs.rise { animation: rise .35s var(--spring) both; }
@@ -482,9 +506,11 @@ body.deep #tabs:not(.sink), body.typing #tabs, body.typing #actbox { visibility:
   font-size: 10px; font-weight: 600; color: var(--muted); border-radius: 999px; position: relative; z-index: 1; transition: color .25s; }
 #tabs button span { max-width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; padding: 0 4px; }
 #tabs button svg.i { width: 25px; height: 25px; stroke-width: 1.8; transition: transform .45s var(--bounce); }
-#tabs button.on { color: var(--acc); }
+#tabs button.on { color: #FF7AA8; }
+#tabs button.on svg.i { filter: drop-shadow(0 0 7px rgba(255,43,79,.75)); }
 #tabs button.press svg.i { transform: scale(.82); transition-duration: .12s; }
-#tabs .lens { position: absolute; top: 5px; bottom: 5px; left: 0; width: 0; border-radius: 999px; background: var(--soft);
+#tabs .lens { position: absolute; top: 5px; bottom: 5px; left: 0; width: 0; border-radius: 999px;
+  background: linear-gradient(135deg, rgba(255,43,79,.30), rgba(123,47,247,.30)); box-shadow: inset 0 0 0 1px rgba(255,92,138,.35);
   transition: transform .5s var(--spring); }
 #tabs.dragging .lens { transition: none; }
 .badge { position: absolute; top: 3px; left: 50%; margin-left: 5px; min-width: 18px; height: 18px; padding: 0 5px; border-radius: 9px;
@@ -505,7 +531,7 @@ body.deep #tabs:not(.sink), body.typing #tabs, body.typing #actbox { visibility:
   #side .it { display: flex; align-items: center; gap: 12px; height: 46px; padding: 0 12px; border-radius: 14px; font-weight: 600; font-size: 16px;
     transition: background-color .2s, color .2s; }
   #side .it svg.i { color: var(--acc); }
-  #side .it.on { background: var(--btn); color: #fff; }
+  #side .it.on { background: var(--grad); color: #fff; box-shadow: 0 6px 18px rgba(224,16,154,.35); }
   #side .it.on svg.i { color: #fff; }
   #side .it .n { margin-inline-start: auto; min-width: 22px; height: 22px; border-radius: 11px; background: var(--bad); color: #fff; font-size: 12px;
     display: grid; place-items: center; padding: 0 6px; font-variant-numeric: tabular-nums; }
@@ -572,6 +598,10 @@ body.deep #tabs:not(.sink), body.typing #tabs, body.typing #actbox { visibility:
 .signers .lab { padding: 0; font-size: 12.5px; font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: .02em; margin: 6px 4px 0; }
 .signer { display: flex; align-items: center; gap: 12px; width: 100%; padding: 11px 12px; border-radius: 16px; background: var(--bg); text-align: start; }
 .signer .sq { width: 36px; height: 36px; border-radius: 10px; }
+.signer .avatar { width: 40px; height: 40px; font-size: 16px; }
+.signer.off { opacity: .55; cursor: default; }
+.signer .soon { flex: none; padding: 3px 10px; border-radius: 999px; font-size: 12px; font-weight: 700;
+  background: var(--chip); color: var(--muted); box-shadow: inset 0 0 0 1px var(--line); }
 .signer .facts2 { display: flex; flex-wrap: wrap; gap: 4px 6px; margin-top: 6px; }
 .signer .facts2 span { font-size: 12px; font-weight: 600; padding: 2px 8px; border-radius: 99px; background: var(--chip); color: var(--text); white-space: nowrap; }
 .signer .facts2 span.low { color: var(--bad); }
@@ -837,8 +867,12 @@ const ic = (n, cls = "") => `<svg class="i ${cls}" viewBox="0 0 24 24" aria-hidd
 const chev = () => ic("right", "chev");
 /** A coloured square with an icon, as Settings has by each row. */
 const sq = (name, colour) => `<span class="sq" style="background:${colour}">${ic(name)}</span>`;
-const COLOURS = { blue: "#0A84FF", green: "#30B158", orange: "#FF9500", red: "#FF3B30", purple: "#AF52DE", indigo: "#7B2FF7",
-  pink: "#FF2B4F", teal: "#30A8C2", yellow: "#F2B300", grey: "#8E8E93", brand: "#E0109A" };
+/* SERFIX gradient tiles: every row glyph sits on the pink-to-violet family, hue varied per row. */
+const grad = (a, b) => `linear-gradient(135deg, ${a}, ${b})`;
+const COLOURS = { blue: grad("#7B2FF7", "#4A1FB8"), green: grad("#E0109A", "#FF2B4F"), orange: grad("#FF5C39", "#FF2B4F"),
+  red: grad("#FF2B4F", "#C40E63"), purple: grad("#B537F2", "#7B2FF7"), indigo: grad("#7B2FF7", "#E0109A"),
+  pink: grad("#FF2B4F", "#E0109A"), teal: grad("#9D4EDD", "#5A189A"), yellow: grad("#F72585", "#B5179E"),
+  grey: grad("#3A3A44", "#1C1C22"), brand: grad("#FF2B4F", "#7B2FF7") };
 
 // ---------------------------------------------------------------- helpers
 function applyTheme(theme) {
@@ -853,10 +887,10 @@ function applyTheme(theme) {
 function iconUrl(u, big) { return u ? "icon?" + (big ? "s=360&" : "") + "u=" + encodeURIComponent(u) : ""; }
 /** An app's icon (`size`: i20, i30, i44, i64, i120, i140; 56 px without). Its first letter until its picture comes. */
 function iconHtml(app, size = "") {
-  const letter = esc((app.name || "?").trim().charAt(0).toUpperCase());
   const img = iconUrl(app.icon || app.icon_url, ["i64", "i120", "i140"].includes(size));
   const has = img && !picFailed(img);
-  return `<div class="icon ${size}${has && !shownPics.has(img) ? " loading" : ""}">${letter}${has ? pic(img) : ""}</div>`;
+  // The real icon from the source; under it the SERFIX logo, shown if the icon is missing or fails.
+  return `<div class="icon ${size}${has && !shownPics.has(img) ? " loading" : ""}"><img class="fb" src="logo.png" alt="">${has ? pic(img) : ""}</div>`;
 }
 /** An image the loader fills in once it comes near the screen; `dropBox`: remove its box when it fails. One shown
  *  before is drawn shown (no spinner, no fade): it comes from the browser's cache. */
@@ -1916,7 +1950,7 @@ VIEWS.setup = () => {
         ${st.enterprise.length ? `<button class="textbtn" onclick="setupDone()">${t("Not now")}</button>`
           : `<button class="textbtn" onclick="push({kind:'enterprise'})">${t("Use a certificate instead")}</button>${again}`}</div>`;
   } else {
-    const who = st.signed_in ? esc(st.email || "") : esc(st.enterprise[0]?.team_name || "");
+    const who = st.signed_in ? esc([st.name, st.email].filter(Boolean).join(" · ") || st.team_name || "") : esc(st.enterprise[0]?.team_name || "");
     body = `<div class="donemark">${ic("check")}</div>
       <h1 class="center">${t("All set")}</h1>
       <div class="card" style="margin-top:22px"><div class="li">${sq("phone", COLOURS.blue)}<div class="grow t">${t("Paired with {0}", esc(st.device_name || t("this device")))}</div></div>
@@ -2146,9 +2180,9 @@ function switched(r) {
 
 // ---------------------------------------------------------------- featured
 /** AltStore's category identifiers (and SERFIX's own "stores"), in the order Featured shows them. */
-const CATEGORIES = [["games", "Games", "game", "#2E5BE0"], ["entertainment", "Entertainment", "film", "#E0703A"], ["stores", "Stores", "bag", "#7A4BE0"],
-  ["utilities", "Utilities", "wrench", "#1D9A74"], ["developer", "Developer", "code", "#3A4A6B"], ["photo-video", "Photo & Video", "camera", "#D6336C"],
-  ["social", "Social", "chat", "#0A84FF"], ["lifestyle", "Lifestyle", "heart", "#E84A5F"], ["other", "Other", "sparkle", "#8E8E93"]];
+const CATEGORIES = [["games", "Games", "game", "#7B2FF7"], ["entertainment", "Entertainment", "film", "#FF2B4F"], ["stores", "Stores", "bag", "#E0109A"],
+  ["utilities", "Utilities", "wrench", "#B5179E"], ["developer", "Developer", "code", "#5A189A"], ["photo-video", "Photo & Video", "camera", "#F72585"],
+  ["social", "Social", "chat", "#9D4EDD"], ["lifestyle", "Lifestyle", "heart", "#FF5C8A"], ["other", "Other", "sparkle", "#7209B7"]];
 function categoryOf(a) { const c = (a.category || "").toLowerCase(); return CATEGORIES.some(([k]) => k === c) ? c : "other"; }
 function categoryName(c) { return c === "all" ? t("All apps") : t(CATEGORIES.find(([k]) => k === c)?.[1] || "Other"); }
 const appOf = (key) => C.apps.find((a) => a.key === key);
@@ -2196,7 +2230,7 @@ function batched(list, p, row) {
 /** A hex colour a source gives (its tint), or SERFIX's blue. */
 function tintOf(a) {
   const h = String(a.tint || "").replace(/^#/, "");
-  return /^[0-9a-f]{6}$/i.test(h) ? "#" + h : "#2450C8";
+  return /^[0-9a-f]{6}$/i.test(h) ? "#" + h : "#E0109A";
 }
 /** Apps not installed (owner, 1.1.0: installed ones live in My Apps); a search finds those too. */
 const notInstalled = () => C.apps.filter((a) => !isInstalled(a));
@@ -2743,20 +2777,37 @@ function install() {
     if (!r.ok) toast(r.message, true);
   });
 }
-/** With more than one way to sign (the Apple ID, enterprise certificates), Install asks which each time (owner,
- *  1.4.0, issue 41): the Apple ID first, with what it has left (App IDs, ones to reuse, apps on this device), then
- *  each certificate. One way: no question. */
+/** A SERFIX pre-made certificate pack, when SERFIX has one to offer: set `url` to its pack
+ *  (a .p12 + .mobileprovision bundle fetched from SERFIX) and the choice below turns on.
+ *  Empty: shown as coming soon, never faked. */
+const PREMADE_CERT = { url: "", name: "SERFIX certificate" };
+function premadeRow() {
+  const on = !!PREMADE_CERT.url;
+  return `<div class="signer${on ? "" : " off"}" aria-disabled="${on ? "false" : "true"}"><img class="sq" src="logo.png" alt="">
+    <div class="grow"><div class="b ell">${t("SERFIX pre-made certificate")}</div>
+    <div class="muted small">${on ? t("Ready to use, no Apple ID needed.")
+      : t("Coming soon: SERFIX has no certificate to share yet. Sign with your Apple ID or add your own.")}</div></div>
+    ${on ? "" : `<span class="soon">${t("Coming soon")}</span>`}</div>`;
+}
+function addOwnRow() {
+  return `<button class="signer" onclick="closeAlert();push({kind:'enterprise'})">${sq("plus", COLOURS.green)}<div class="grow">
+    <div class="b ell">${t("Add your own certificate")}</div>
+    <div class="muted small">${t("Your .p12 and .mobileprovision, kept on this device.")}</div></div>${chev()}</button>`;
+}
+/** Install asks which way signs, every time: the Apple ID first (recommended, free), then each
+ *  certificate added, then the pre-made and add-your-own choices. */
 function chooseSigner(app, then) {
   const all = signers();
-  if (all.length < 2) return then(all[0] || "");
+  if (!all.length) return then("");
   loadAppIds(true);
   ask({ title: "Sign with", picks: all.map((s) => () => then(s)), html: () => signerRows(app) });
 }
 function signerRows(app) {
   const ids = S.app_ids, onDevice = (S.installed || []).filter((i) => !i.signer).length;
   const fact = (text, low) => `<span${low ? ' class="low"' : ""}>${esc(text)}</span>`;
-  const apple = !S.setup.signed_in ? "" : `<button class="signer" onclick="picked(0)">${sq("person", COLOURS.brand)}<div class="grow">
-      <div class="b ell">${t("Apple ID")}</div><div class="muted small ell">${esc(S.setup.email)}</div>
+  const pr = profileOf();
+  const apple = !S.setup.signed_in ? "" : `<button class="signer" onclick="picked(0)">${avatarHtml()}<div class="grow">
+      <div class="b ell" dir="auto">${esc(S.setup.name || t("Apple ID"))}</div><div class="muted small ell" dir="auto">${esc([S.setup.email, pr.team, pr.plan].filter(Boolean).join(" · "))}</div>
       <div class="facts2">${ids ? (ids.free ? fact(t("{0} of {1} App IDs left", ids.left, ids.max), !ids.left) : "")
         + fact(plural(idChoices(app).filter((c) => c.reused).length, "free App ID")) : fact(t("Loading your App IDs…"))}
         ${fact(freeTeam() ? t("{0} of 3 apps", onDevice) : plural(onDevice, "app"), freeTeam() && onDevice >= 3)}</div></div></button>`;
@@ -2767,7 +2818,9 @@ function signerRows(app) {
       <div class="b ell" dir="auto">${esc(c.team_name)}</div><div class="muted small ell" dir="auto">${esc(c.name)}</div>
       <div class="facts2">${fact(t("until {0}", dateText(c.expires, true)), c.expires * 1000 - Date.now() < 7 * 86400000)}${fact(plural(apps, "app"))}</div></div></button>`;
   }).join("");
-  return `<div class="signers">${apple}${certs ? `<div class="lab">${t("Certificates")}</div>${certs}` : ""}</div>`;
+  return `<div class="signers">${apple ? `<div class="lab">${t("Recommended")}</div>${apple}` : ""}
+    ${certs ? `<div class="lab">${t("Your certificates")}</div>${certs}` : ""}
+    <div class="lab">${t("More ways to sign")}</div>${premadeRow()}${addOwnRow()}</div>`;
 }
 /** LiveContainer keeps the app in its own container: no App ID, no signing here. An app from one of your sources
  *  goes through LiveContainer's Sources (the source is given to it first when it does not list it). */
@@ -3292,16 +3345,32 @@ function confirmReset() {
   ask({ title: "Reset SERFIX?", message: "SERFIX forgets the Apple ID session, the pairing, sources, settings and its app list, and starts setup again. Apps stay on the device.",
     ok: "Reset", danger: true, run: reset });
 }
+/** The real Apple profile, as pulled at sign-in and kept on the device: holder name, email, team, plan. */
+function profileOf() {
+  const st = S.setup;
+  const initials = (st.name || st.team_name || st.email || "").split(/[\s@._-]+/).filter(Boolean).slice(0, 2)
+    .map((w) => w[0].toUpperCase()).join("");
+  const plan = st.free === true ? t("Free plan") : st.free === false ? t("Paid plan") : "";
+  const team = st.team_name || st.team || "";
+  // Soonest profile expiry among the apps this Apple ID signed (already on the device; no new Apple call).
+  const until = (S.installed || []).filter((i) => !i.signer && i.expires).map((i) => i.expires)
+    .sort((a, b) => a - b)[0] || 0;
+  return { initials, plan, team, until };
+}
+function avatarHtml(big) {
+  const st = S.setup, pr = profileOf();
+  return st.signed_in && pr.initials ? `<span class="avatar${big ? " big" : ""}">${esc(pr.initials)}</span>`
+    : `<span class="avatar${big ? " big" : ""}" style="background:var(--track);color:var(--muted);box-shadow:none">${ic("person")}</span>`;
+}
 /** The account at the top of Options: its initials, the Apple ID and its team. */
 function accountCard() {
-  const st = S.setup;
-  const initials = (st.name || st.team_name || st.email || "").split(/[\s@._-]+/).filter(Boolean).slice(0, 2).map((w) => w[0].toUpperCase()).join("");
-  const avatar = st.signed_in && initials ? `<span class="avatar">${esc(initials)}</span>` : `<span class="avatar" style="background:var(--track);color:var(--muted)">${ic("person")}</span>`;
-  // The account holder's name large, the email under it (owner, 1.4.0-alpha.2); the email and the team without a name.
-  const [name, sub] = !st.signed_in ? [t("Apple ID"), t("Not signed in.")] : st.name ? [st.name, st.email] : [st.email, st.team_name || st.team || "Apple ID"];
-  // As far under the title as My Apps' Updates (owner, 1.4.0-alpha.3: Options' card sat closer).
-  return `<div class="card" style="margin-top:6px"><button class="acct" onclick="push({kind:'account'})">${avatar}<div class="grow"><div class="b ell" style="font-size:19px" dir="auto">${esc(name)}</div>
-    <div class="muted small ell" dir="auto">${esc(sub)}</div></div>${chev()}</button></div>`;
+  const st = S.setup, pr = profileOf();
+  // The account holder's name large, the email and the team/plan under it; the email first without a name.
+  const [name, sub] = !st.signed_in ? [t("Apple ID"), t("Not signed in.")] : st.name ? [st.name, st.email] : [st.email, pr.team || "Apple ID"];
+  const meta = st.signed_in && (pr.team || pr.plan)
+    ? `<div class="muted small ell" dir="auto">${esc([pr.team, pr.plan].filter(Boolean).join(" · "))}</div>` : "";
+  return `<div class="card" style="margin-top:6px"><button class="acct" onclick="push({kind:'account'})">${avatarHtml()}<div class="grow"><div class="b ell" style="font-size:19px" dir="auto">${esc(name)}</div>
+    <div class="muted small ell" dir="auto">${esc(sub)}</div>${meta}</div>${chev()}</button></div>`;
 }
 const THEMES = { system: "System", light: "Light", dark: "Dark" };
 VIEWS.home_options = () => {
@@ -3331,7 +3400,21 @@ VIEWS.account = () => {
   const st = S.setup, set = S.settings;
   const anisette = navRow("push({kind:'anisette'})", sq("server", COLOURS.grey), t("Anisette server"),
     esc(set.anisette ? set.anisette.replace(/^https?:\/\//, "") : t("Automatic")));
-  const body = st.signed_in ? `<div class="card"><div class="li"><div class="grow"><div class="ell b" dir="auto">${esc(st.name || st.email)}</div><div class="muted small ell" dir="auto">${esc(st.name ? st.email : st.team_name || st.team)}</div></div></div></div>
+  const pr = profileOf();
+  const days = pr.until ? Math.max(0, Math.ceil((pr.until * 1000 - Date.now()) / 86400000)) : 0;
+  const prow = (icon, colour, label, value) => value ? `<div class="li">${sq(icon, colour)}<div class="grow t">${label}</div><div class="val ell" dir="auto">${esc(value)}</div></div>` : "";
+  const body = st.signed_in ? `<div class="card"><div class="profile">${avatarHtml(true)}
+      <div class="nm ell" dir="auto">${esc(st.name || st.email)}</div>
+      ${st.name ? `<div class="em ell" dir="auto">${esc(st.email)}</div>` : ""}
+      <div class="chips">${pr.plan ? `<span class="plan">${esc(pr.plan)}</span>` : ""}${pr.team ? `<span class="plan">${esc(pr.team)}</span>` : ""}</div></div></div>
+    <div class="card ics" style="margin-top:14px">
+      ${prow("person", COLOURS.brand, t("Name"), st.name)}
+      ${prow("idc", COLOURS.purple, t("Apple ID"), st.email)}
+      ${prow("layers", COLOURS.indigo, t("Team"), pr.team)}
+      ${prow("key", COLOURS.pink, t("Team ID"), st.team)}
+      ${prow("cert", COLOURS.orange, t("Plan"), pr.plan)}
+      ${pr.until ? prow("refresh", COLOURS.green, t("Apps signed until"),
+        t("{0} · {1}", dateText(pr.until, true), plural(days, "day"))) : ""}</div>
     <div class="card ics" style="margin-top:22px">${navRow("push({kind:'certs'})", sq("cert", COLOURS.purple), t("Certificates"))}${anisette}</div>
     <div class="card" style="margin-top:22px"><button class="li tap danger" onclick="confirmSignOut()"><span class="grow t center">${t("Sign out")}</span></button></div>`
     : `<div class="card"><div class="li"><div class="grow muted">${t("Not signed in.")}</div>
@@ -3348,8 +3431,20 @@ VIEWS.enterprises = () => {
       <div class="muted small ell" dir="auto">${esc(c.name)} · ${esc(t("until {0}", dateText(c.expires, true)))} · ${plural(apps, "app")}</div></div>
       <button class="get" data-serial="${esc(c.serial)}" onclick="confirmEnterpriseStop(this.dataset.serial)">${t("Remove")}</button></div>`;
   }).join("");
-  return pageHtml(t("Certificates"), `${rows ? `<div class="card ics">${rows}</div>` : ""}
-    <div class="card ics">${navRow("push({kind:'enterprise'})", sq("plus", COLOURS.green), t("Add a certificate"))}</div>
+  const st = S.setup, pr = profileOf();
+  const apple = st.signed_in
+    ? `<button class="acct" onclick="push({kind:'account'})">${avatarHtml()}<div class="grow">
+        <div class="b ell" dir="auto">${esc(st.name || st.email)}</div>
+        <div class="muted small ell" dir="auto">${esc([st.email, pr.team, pr.plan].filter(Boolean).join(" · "))}</div></div>
+        <span class="plan">${t("Recommended")}</span></button>`
+    : `<div class="li">${sq("person", COLOURS.brand)}<div class="grow"><div class="b">${t("Sign with your Apple ID")}</div>
+        <div class="muted small">${t("Free, and the way SERFIX recommends.")}</div></div>
+        <button class="get fill" onclick="signIn()">${t("Sign in")}</button></div>`;
+  return pageHtml(t("Certificates"), `
+    ${lab(t("Recommended"))}<div class="card">${apple}</div>
+    ${lab(t("Pre-made"))}<div class="card"><div style="padding:6px">${premadeRow()}</div></div>
+    ${lab(t("Your certificates"))}${rows ? `<div class="card ics">${rows}</div>` : ""}
+    <div class="card ics" style="margin-top:12px">${navRow("push({kind:'enterprise'})", sq("plus", COLOURS.green), t("Add your own certificate"))}</div>
     ${foot(t("Sign apps with a certificate you have, beside or instead of an Apple ID. Install asks which signs."))}`);
 };
 VIEWS.pairing = () => {
