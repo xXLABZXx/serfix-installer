@@ -30,4 +30,4 @@ Rokie 1.0.1: Wi-Fi-bound ECP transport (works with a VPN on), conditional
 key gating, ecp-setting-mode display, and a first-run remote-access
 explainer.
 
-Build retrigger: macOS runner queue cancellations (runs 13-15).
+Build retrigger: macOS runner queue cancellations (runs 13-16).
