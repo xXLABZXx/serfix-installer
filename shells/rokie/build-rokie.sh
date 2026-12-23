@@ -75,6 +75,7 @@ grep -q "POST /keypress/VolumeUp" "$MOCK_LOG"
 grep -q "POST /keypress/Lit_h" "$MOCK_LOG"
 grep -q "POST /keypress/Lit_%20" "$MOCK_LOG"
 grep -q "POST /launch/12" "$MOCK_LOG"
+grep -q "POST /keypress/Info" "$MOCK_LOG"
 kill "$MOCK_PID" 2>/dev/null || true
 echo "== Rokie core tests passed =="
 

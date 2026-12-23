@@ -26,6 +26,10 @@ final class RemoteStore: ObservableObject {
     @Published var scanStatus: String = ""
     @Published var discovered: [DiscoveredDevice] = []
     @Published var toast: String = ""
+    /// True after a control endpoint answered HTTP 403: the Roku is
+    /// reachable, but its Network access setting (Limited/Disabled)
+    /// blocks keys. Drives the persistent warning banner.
+    @Published var controlForbidden: Bool = false
 
     private let defaults = UserDefaults.standard
 
@@ -38,6 +42,12 @@ final class RemoteStore: ObservableObject {
     }
 
     var hasDevice: Bool { !host.isEmpty }
+
+    /// Reachable-but-blocked: device-info reports Limited/Disabled, or
+    /// a key/launch/search already came back 403.
+    var networkAccessBlocked: Bool {
+        controlForbidden || (info?.ecpAccessBlocked ?? false)
+    }
     var displayName: String {
         if !deviceName.isEmpty { return deviceName }
         if hasDevice { return host }
@@ -62,7 +72,7 @@ final class RemoteStore: ObservableObject {
             case .timedOut:
                 return "Roku didn't answer. Same Wi-Fi? Is it awake?"
             case .cannotConnectToHost, .cannotFindHost, .networkConnectionLost:
-                return "Can't reach the Roku. Check Wi-Fi and that 'Control by mobile apps' is on in Roku Settings > System > Advanced system settings."
+                return "Can't reach the Roku. Check Wi-Fi, and on the Roku set Settings > System > Advanced system settings > Control by mobile apps > Network access to Enabled."
             case .notConnectedToInternet:
                 return "iPhone isn't on Wi-Fi. Join the same Wi-Fi as your Roku."
             default:
@@ -70,6 +80,27 @@ final class RemoteStore: ObservableObject {
             }
         }
         return "Couldn't reach the Roku. If iOS asked for Local Network access, allow it in Settings > Privacy & Security > Local Network > Rokie."
+    }
+
+    /// Checks a control endpoint's HTTP status. Returns true on success.
+    /// Any HTTP answer means the Roku is reachable, so `connected` stays
+    /// true — a 403 is the Limited Network access setting, not a
+    /// disconnect. Shows the specific fix for 403.
+    @discardableResult
+    private func handleControlResponse(_ response: URLResponse, action: String) -> Bool {
+        guard let http = response as? HTTPURLResponse else {
+            connected = true
+            return true
+        }
+        connected = true
+        if http.statusCode == 403 {
+            controlForbidden = true
+        }
+        if let message = RokuECP.controlErrorMessage(statusCode: http.statusCode, action: action) {
+            showToast(message)
+            return false
+        }
+        return true
     }
 
     // MARK: Keypress / text / launch / search
@@ -85,12 +116,7 @@ final class RemoteStore: ObservableObject {
                 var request = URLRequest(url: url)
                 request.httpMethod = "POST"
                 let (_, response) = try await makeSession(timeout: 4).data(for: request)
-                if let http = response as? HTTPURLResponse, http.statusCode >= 400 {
-                    connected = false
-                    showToast("Roku rejected that key (HTTP \(http.statusCode)).")
-                } else {
-                    connected = true
-                }
+                handleControlResponse(response, action: "key")
             } catch {
                 connected = false
                 showToast(friendlyError(error))
@@ -112,12 +138,16 @@ final class RemoteStore: ObservableObject {
                     guard let url = RokuECP.litURL(host: targetHost, character: character) else { continue }
                     var request = URLRequest(url: url)
                     request.httpMethod = "POST"
-                    _ = try await session.data(for: request)
+                    let (_, response) = try await session.data(for: request)
+                    // Stop at the first rejection (e.g. 403 Limited) —
+                    // don't keep typing into the void or claim success.
+                    if !handleControlResponse(response, action: "text") { return }
                 }
                 if thenEnter, let url = RokuECP.keypressURL(host: targetHost, key: .enter) {
                     var request = URLRequest(url: url)
                     request.httpMethod = "POST"
-                    _ = try await session.data(for: request)
+                    let (_, response) = try await session.data(for: request)
+                    if !handleControlResponse(response, action: "key") { return }
                 }
                 connected = true
                 showToast("Sent to \(displayName).")
@@ -137,9 +167,10 @@ final class RemoteStore: ObservableObject {
             do {
                 var request = URLRequest(url: url)
                 request.httpMethod = "POST"
-                _ = try await makeSession(timeout: 5).data(for: request)
-                connected = true
-                showToast("Searching Roku for \"\(keyword)\"…")
+                let (_, response) = try await makeSession(timeout: 5).data(for: request)
+                if handleControlResponse(response, action: "search") {
+                    showToast("Searching Roku for \"\(keyword)\"…")
+                }
             } catch {
                 connected = false
                 showToast(friendlyError(error))
@@ -157,9 +188,10 @@ final class RemoteStore: ObservableObject {
             do {
                 var request = URLRequest(url: url)
                 request.httpMethod = "POST"
-                _ = try await makeSession(timeout: 5).data(for: request)
-                connected = true
-                showToast("Opening \(channel.name)…")
+                let (_, response) = try await makeSession(timeout: 5).data(for: request)
+                if handleControlResponse(response, action: "channel launch") {
+                    showToast("Opening \(channel.name)…")
+                }
             } catch {
                 connected = false
                 showToast(friendlyError(error))
@@ -172,12 +204,20 @@ final class RemoteStore: ObservableObject {
     func refresh(silent: Bool = false) async {
         guard hasDevice, let url = RokuECP.deviceInfoURL(host: host) else { return }
         do {
-            let (data, _) = try await makeSession(timeout: 4).data(from: url)
+            let (data, response) = try await makeSession(timeout: 4).data(from: url)
+            if let http = response as? HTTPURLResponse, http.statusCode >= 400 {
+                // Reachable but refusing even queries (e.g. Disabled).
+                handleControlResponse(response, action: "request")
+                return
+            }
             if let parsed = RokuECP.parseDeviceInfo(data) {
                 info = parsed
                 deviceName = parsed.displayName
                 defaults.set(deviceName, forKey: "rokie.deviceName")
                 connected = true
+                // Fresh device-info is the truth about the setting:
+                // clear a stale 403 flag once it reports Enabled.
+                controlForbidden = parsed.ecpAccessBlocked
                 if channels.isEmpty { await loadChannels() }
             } else if !silent {
                 showToast("That device didn't answer like a Roku.")
@@ -193,7 +233,11 @@ final class RemoteStore: ObservableObject {
         loadingChannels = true
         defer { loadingChannels = false }
         do {
-            let (data, _) = try await makeSession(timeout: 6).data(from: url)
+            let (data, response) = try await makeSession(timeout: 6).data(from: url)
+            if let http = response as? HTTPURLResponse, http.statusCode >= 400 {
+                handleControlResponse(response, action: "channel list request")
+                return
+            }
             let parsed = RokuECP.parseApps(data)
             if !parsed.isEmpty {
                 channels = parsed.sorted { $0.name.lowercased() < $1.name.lowercased() }
@@ -214,7 +258,11 @@ final class RemoteStore: ObservableObject {
         Task {
             guard let url = RokuECP.deviceInfoURL(host: trimmed) else { return }
             do {
-                let (data, _) = try await makeSession(timeout: 4).data(from: url)
+                let (data, response) = try await makeSession(timeout: 4).data(from: url)
+                if let http = response as? HTTPURLResponse, http.statusCode >= 400 {
+                    handleControlResponse(response, action: "request")
+                    return
+                }
                 guard let parsed = RokuECP.parseDeviceInfo(data) else {
                     showToast("No Roku answered at \(trimmed).")
                     return
@@ -223,10 +271,15 @@ final class RemoteStore: ObservableObject {
                 info = parsed
                 deviceName = parsed.displayName
                 connected = true
+                controlForbidden = parsed.ecpAccessBlocked
                 channels = []
                 defaults.set(host, forKey: "rokie.host")
                 defaults.set(deviceName, forKey: "rokie.deviceName")
-                showToast("Connected to \(parsed.displayName).")
+                if parsed.ecpAccessBlocked {
+                    showToast("Found \(parsed.displayName), but its Network access is Limited so keys are blocked. " + RokuECP.networkAccessFix)
+                } else {
+                    showToast("Connected to \(parsed.displayName).")
+                }
                 await loadChannels()
             } catch {
                 showToast(friendlyError(error))
@@ -239,6 +292,7 @@ final class RemoteStore: ObservableObject {
         deviceName = ""
         info = nil
         connected = false
+        controlForbidden = false
         channels = []
         defaults.removeObject(forKey: "rokie.host")
         defaults.removeObject(forKey: "rokie.deviceName")
@@ -295,7 +349,7 @@ final class RemoteStore: ObservableObject {
             }
             scanning = false
             if found.isEmpty {
-                scanStatus = "No Roku found. Check: same Wi-Fi as the Roku, Roku awake, 'Control by mobile apps' enabled (Roku Settings > System > Advanced system settings), and Rokie allowed under iPhone Settings > Privacy & Security > Local Network. Or type the IP manually below."
+                scanStatus = "No Roku found. Check: same Wi-Fi as the Roku, Roku awake, Network access set to Enabled (Roku Settings > System > Advanced system settings > Control by mobile apps > Network access), and Rokie allowed under iPhone Settings > Privacy & Security > Local Network. Or type the IP manually below."
             } else {
                 scanStatus = "Found \(found.count) Roku device\(found.count == 1 ? "" : "s"). Tap one to connect."
             }
@@ -349,6 +403,35 @@ struct GlassCard<Content: View>: View {
             .background(Theme.glass)
             .cornerRadius(20)
             .overlay(RoundedRectangle(cornerRadius: 20).stroke(Theme.glassBorder, lineWidth: 1))
+    }
+}
+
+/// Persistent warning shown while the Roku's Network access setting
+/// (Limited/Disabled) blocks control keys. Not a toast — it stays
+/// until device-info reports Enabled/Permissive again.
+struct NetworkAccessBanner: View {
+    var body: some View {
+        HStack(alignment: .top, spacing: 12) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .font(.system(size: 22))
+                .foregroundColor(.orange)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(RokuECP.networkAccessBlockedTitle)
+                    .font(.system(size: 16, weight: .bold))
+                    .foregroundColor(.white)
+                Text(RokuECP.networkAccessBlockedBody)
+                    .font(.system(size: 14))
+                    .foregroundColor(.white.opacity(0.85))
+                Text("Then come back here and tap Refresh in Devices.")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundColor(.orange)
+            }
+            Spacer()
+        }
+        .padding(16)
+        .background(Color.orange.opacity(0.14))
+        .cornerRadius(20)
+        .overlay(RoundedRectangle(cornerRadius: 20).stroke(Color.orange.opacity(0.55), lineWidth: 1))
     }
 }
 
@@ -452,7 +535,9 @@ struct ContentView: View {
         .onChange(of: store.toast) { newValue in
             guard !newValue.isEmpty else { return }
             Task {
-                try? await Task.sleep(nanoseconds: 3_200_000_000)
+                // Long fix-it messages need time to read.
+                let seconds: UInt64 = newValue.count > 90 ? 9 : 3
+                try? await Task.sleep(nanoseconds: seconds * 1_000_000_000)
                 if store.toast == newValue { store.toast = "" }
             }
         }
@@ -471,7 +556,7 @@ struct ScreenHeader: View {
                     .foregroundColor(.white)
                 HStack(spacing: 6) {
                     Circle()
-                        .fill(store.connected ? Color.green : Color.gray)
+                        .fill(store.networkAccessBlocked ? Color.orange : (store.connected ? Color.green : Color.gray))
                         .frame(width: 9, height: 9)
                     Text(store.hasDevice ? "\(store.displayName) · \(store.host)" : "No Roku selected")
                         .font(.system(size: 13, weight: .medium))
@@ -504,6 +589,10 @@ struct RemoteView: View {
             ScrollView {
                 VStack(spacing: 16) {
                     ScreenHeader(title: "Rokie")
+
+                    if store.networkAccessBlocked {
+                        NetworkAccessBanner()
+                    }
 
                     if !store.hasDevice {
                         GlassCard {
@@ -738,6 +827,10 @@ struct ChannelsView: View {
                 VStack(spacing: 16) {
                     ScreenHeader(title: "Channels")
 
+                    if store.networkAccessBlocked {
+                        NetworkAccessBanner()
+                    }
+
                     if !store.hasDevice {
                         GlassCard {
                             Text("Connect a Roku in the Devices tab and its channels will show up here.")
@@ -862,12 +955,16 @@ struct DevicesView: View {
                 VStack(spacing: 16) {
                     ScreenHeader(title: "Devices")
 
+                    if store.networkAccessBlocked {
+                        NetworkAccessBanner()
+                    }
+
                     if store.hasDevice {
                         GlassCard {
                             VStack(alignment: .leading, spacing: 8) {
                                 HStack {
                                     Circle()
-                                        .fill(store.connected ? Color.green : Color.gray)
+                                        .fill(store.networkAccessBlocked ? Color.orange : (store.connected ? Color.green : Color.gray))
                                         .frame(width: 10, height: 10)
                                     Text(store.displayName)
                                         .font(.system(size: 19, weight: .bold))
@@ -883,6 +980,18 @@ struct DevicesView: View {
                                     infoRow("Serial", info.serialNumber)
                                     infoRow("Network", info.networkType)
                                     infoRow("Power", info.powerMode)
+                                    if !info.ecpSettingMode.isEmpty {
+                                        HStack {
+                                            Text("Mobile control")
+                                                .font(.system(size: 13, weight: .semibold))
+                                                .foregroundColor(.white.opacity(0.55))
+                                                .frame(width: 104, alignment: .leading)
+                                            Text(info.ecpSettingLabel)
+                                                .font(.system(size: 14, weight: info.ecpAccessBlocked ? .bold : .regular))
+                                                .foregroundColor(info.ecpAccessBlocked ? .orange : .white.opacity(0.9))
+                                            Spacer()
+                                        }
+                                    }
                                     infoRow("Type", info.isTV ? "Roku TV" : (info.isStick ? "Streaming Stick" : "Roku player"))
                                 }
                                 HStack(spacing: 10) {
@@ -913,7 +1022,7 @@ struct DevicesView: View {
                             Text("Find on Wi-Fi")
                                 .font(.system(size: 18, weight: .bold))
                                 .foregroundColor(.white)
-                            Text("Your iPhone and Roku must be on the same Wi-Fi. On the Roku, 'Control by mobile apps' must be enabled (Settings > System > Advanced system settings).")
+                            Text("Your iPhone and Roku must be on the same Wi-Fi. On the Roku, Network access must be Enabled (Settings > System > Advanced system settings > Control by mobile apps > Network access) — Limited lets Rokie find the Roku but blocks every key.")
                                 .font(.system(size: 14))
                                 .foregroundColor(.white.opacity(0.7))
                             Button(action: { store.scan() }) {
@@ -950,6 +1059,11 @@ struct DevicesView: View {
                                             Text("\(device.info.modelName) · \(device.host)")
                                                 .font(.system(size: 13))
                                                 .foregroundColor(.white.opacity(0.65))
+                                            if device.info.ecpAccessBlocked {
+                                                Text("Network access \(device.info.ecpSettingLabel) — set it to Enabled on the Roku or keys won't work.")
+                                                    .font(.system(size: 12, weight: .semibold))
+                                                    .foregroundColor(.orange)
+                                            }
                                         }
                                         Spacer()
                                         Image(systemName: "chevron.right")
@@ -1008,7 +1122,7 @@ struct DevicesView: View {
             Text(label)
                 .font(.system(size: 13, weight: .semibold))
                 .foregroundColor(.white.opacity(0.55))
-                .frame(width: 86, alignment: .leading)
+                .frame(width: 104, alignment: .leading)
             Text(value.isEmpty ? "—" : value)
                 .font(.system(size: 14))
                 .foregroundColor(.white.opacity(0.9))
@@ -1028,7 +1142,7 @@ struct AboutView: View {
                     ScreenHeader(title: "About")
                     GlassCard {
                         VStack(alignment: .leading, spacing: 10) {
-                            Text("Rokie 1.0.0")
+                            Text("Rokie 1.0.1")
                                 .font(.system(size: 22, weight: .heavy))
                                 .foregroundColor(.white)
                             Text("A native iPhone remote for Roku players and Roku TVs, by SERFIX. Free — no key needed.")

@@ -16,6 +16,10 @@ public struct RokuDeviceInfo: Equatable {
     public var vendorName: String = ""
     public var networkType: String = ""
     public var powerMode: String = ""
+    /// Value of <ecp-setting-mode> from /query/device-info, e.g.
+    /// "enabled", "permissive", "limited", "disabled". Empty when the
+    /// Roku firmware does not report it (older Roku OS).
+    public var ecpSettingMode: String = ""
     public var isTV: Bool = false
     public var isStick: Bool = false
     public var supportsSuspend: Bool = false
@@ -24,6 +28,27 @@ public struct RokuDeviceInfo: Equatable {
         if !friendlyName.isEmpty { return friendlyName }
         if !modelName.isEmpty { return modelName }
         return "Roku"
+    }
+
+    /// Since Roku OS 14.1, "Control by mobile apps > Network access"
+    /// defaults to Limited: /query/device-info still answers (so the
+    /// Roku is discoverable) but /keypress, /launch and /search return
+    /// HTTP 403. Only changing the setting on the TV fixes it.
+    public var ecpAccessBlocked: Bool {
+        let mode = ecpSettingMode.lowercased()
+        return mode == "limited" || mode == "disabled"
+    }
+
+    public var ecpAccessAllowed: Bool {
+        let mode = ecpSettingMode.lowercased()
+        return mode == "enabled" || mode == "permissive"
+    }
+
+    /// Human label for the Devices screen, e.g. "Limited — keys blocked".
+    public var ecpSettingLabel: String {
+        if ecpSettingMode.isEmpty { return "" }
+        let pretty = ecpSettingMode.prefix(1).uppercased() + ecpSettingMode.dropFirst().lowercased()
+        return ecpAccessBlocked ? "\(pretty) — keys blocked" : pretty
     }
 }
 
@@ -72,6 +97,30 @@ public enum RokuKey: String, CaseIterable {
 
 public enum RokuECP {
     public static let defaultPort = 8060
+
+    /// Exact on-TV path that unblocks mobile-app control. Only the user
+    /// can change this, with the Roku's physical remote; no ECP
+    /// endpoint can.
+    public static let networkAccessFix =
+        "On the Roku with its physical remote: Settings > System > Advanced system settings > Control by mobile apps > Network access > Enabled."
+
+    public static let networkAccessBlockedTitle = "Roku is blocking remote keys"
+
+    public static let networkAccessBlockedBody =
+        "This Roku's Network access is set to Limited, so it rejects keys from apps (HTTP 403) even though Rokie can see it. " + networkAccessFix
+
+    /// User-facing message for an HTTP status from a control endpoint,
+    /// or nil on success. 403 is the Limited/Disabled Network access
+    /// setting, not a connection failure.
+    public static func controlErrorMessage(statusCode: Int, action: String) -> String? {
+        if statusCode == 403 {
+            return "Roku blocked that \(action): Network access is Limited (HTTP 403). " + networkAccessFix
+        }
+        if statusCode >= 400 {
+            return "Roku rejected that \(action) (HTTP \(statusCode))."
+        }
+        return nil
+    }
 
     public static func baseURL(host: String, port: Int = defaultPort) -> URL? {
         let trimmed = host.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -212,6 +261,7 @@ private final class DeviceInfoParser: NSObject, XMLParserDelegate {
         case "vendor-name": info.vendorName = value
         case "network-type": info.networkType = value
         case "power-mode": info.powerMode = value
+        case "ecp-setting-mode": info.ecpSettingMode = value
         case "is-tv": info.isTV = (value == "true")
         case "is-stick": info.isStick = (value == "true")
         case "supports-suspend": info.supportsSuspend = (value == "true")

@@ -23,6 +23,7 @@ DEVICE_INFO = """<?xml version="1.0" encoding="UTF-8" ?>
   <software-version>14.1.4</software-version>
   <network-type>wifi</network-type>
   <power-mode>PowerOn</power-mode>
+  <ecp-setting-mode>enabled</ecp-setting-mode>
   <is-tv>false</is-tv>
   <is-stick>false</is-stick>
   <supports-suspend>true</supports-suspend>
@@ -54,8 +55,17 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         self._record()
-        if self.path == "/query/device-info":
-            self._send(DEVICE_INFO)
+        if self.path.startswith("/query/device-info"):
+            body = DEVICE_INFO
+            # ?mode=limited|disabled|permissive simulates the Roku OS
+            # 14.1+ Network access setting in device-info.
+            for mode in ("limited", "disabled", "permissive"):
+                if f"mode={mode}" in self.path:
+                    body = body.replace(
+                        "<ecp-setting-mode>enabled</ecp-setting-mode>",
+                        f"<ecp-setting-mode>{mode}</ecp-setting-mode>",
+                    )
+            self._send(body)
         elif self.path == "/query/apps":
             self._send(APPS)
         elif self.path == "/query/active-app":
@@ -69,6 +79,13 @@ class Handler(BaseHTTPRequestHandler):
         length = int(self.headers.get("Content-Length") or 0)
         if length:
             self.rfile.read(length)
+        # Simulate Limited Network access: control endpoints 403 while
+        # queries still answer. Tests use the Info key for this.
+        if self.path == "/keypress/Info":
+            self.send_response(403)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
         self.send_response(200)
         self.send_header("Content-Length", "0")
         self.end_headers()

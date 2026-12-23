@@ -82,6 +82,40 @@ checkEqual(info?.serialNumber, "X00000MOCK01", "device serial")
 checkEqual(info?.isTV, true, "device is-tv")
 checkEqual(info?.powerMode, "PowerOn", "device power mode")
 check(RokuECP.parseDeviceInfo(Data("<html>nope</html>".utf8)) == nil, "non-Roku XML rejected")
+// Missing ecp-setting-mode (older firmware): no false warning.
+checkEqual(info?.ecpSettingMode, "", "missing ecp-setting-mode stays empty")
+checkEqual(info?.ecpAccessBlocked, false, "missing mode not blocked")
+checkEqual(info?.ecpAccessAllowed, false, "missing mode not claimed allowed")
+
+// MARK: - ecp-setting-mode / Network access (Roku OS 14.1+)
+func infoWithMode(_ mode: String) -> RokuDeviceInfo? {
+    RokuECP.parseDeviceInfo(Data("""
+    <device-info>
+      <friendly-device-name>TV</friendly-device-name>
+      <ecp-setting-mode>\(mode)</ecp-setting-mode>
+    </device-info>
+    """.utf8))
+}
+checkEqual(infoWithMode("limited")?.ecpSettingMode, "limited", "limited mode parses")
+checkEqual(infoWithMode("limited")?.ecpAccessBlocked, true, "limited blocks keys")
+checkEqual(infoWithMode("disabled")?.ecpAccessBlocked, true, "disabled blocks keys")
+checkEqual(infoWithMode("enabled")?.ecpAccessBlocked, false, "enabled does not block")
+checkEqual(infoWithMode("enabled")?.ecpAccessAllowed, true, "enabled allowed")
+checkEqual(infoWithMode("permissive")?.ecpAccessAllowed, true, "permissive allowed")
+checkEqual(infoWithMode("Limited")?.ecpAccessBlocked, true, "mode case-insensitive")
+checkEqual(infoWithMode("limited")?.ecpSettingLabel, "Limited — keys blocked", "limited label")
+checkEqual(infoWithMode("enabled")?.ecpSettingLabel, "Enabled", "enabled label")
+
+// MARK: - Control HTTP status messages
+let forbidden = RokuECP.controlErrorMessage(statusCode: 403, action: "key")
+check(forbidden?.contains("Network access is Limited") == true, "403 names Limited setting")
+check(forbidden?.contains("Control by mobile apps > Network access > Enabled") == true, "403 gives exact TV path")
+check(forbidden?.contains("physical remote") == true, "403 says use physical remote")
+let serverError = RokuECP.controlErrorMessage(statusCode: 500, action: "key")
+check(serverError?.contains("HTTP 500") == true, "500 stays informative")
+check(serverError?.contains("Limited") == false, "500 not blamed on Limited")
+check(RokuECP.controlErrorMessage(statusCode: 200, action: "key") == nil, "200 is success")
+check(RokuECP.controlErrorMessage(statusCode: 204, action: "launch") == nil, "204 is success")
 
 let appsXML = """
 <?xml version="1.0" encoding="UTF-8" ?>
@@ -113,6 +147,16 @@ if let portText = env["ROKIE_MOCK_PORT"], let port = Int(portText) {
             let liveInfo = RokuECP.parseDeviceInfo(infoData)
             checkEqual(liveInfo?.displayName, "Living Room Roku", "mock device-info name")
             checkEqual(liveInfo?.modelNumber, "4802X", "mock device-info model")
+            checkEqual(liveInfo?.ecpSettingMode, "enabled", "mock ecp-setting-mode enabled")
+            checkEqual(liveInfo?.ecpAccessBlocked, false, "mock enabled not blocked")
+
+            // Same Roku with Network access Limited: queries answer,
+            // but the parsed mode must flag keys as blocked.
+            let limitedURL = URL(string: "http://127.0.0.1:\(port)/query/device-info?mode=limited")!
+            let (limitedData, _) = try await session.data(from: limitedURL)
+            let limitedInfo = RokuECP.parseDeviceInfo(limitedData)
+            checkEqual(limitedInfo?.ecpSettingMode, "limited", "mock limited mode parses")
+            checkEqual(limitedInfo?.ecpAccessBlocked, true, "mock limited blocks keys")
 
             let appsURL = RokuECP.appsURL(host: "127.0.0.1", port: port)!
             let (appsData, _) = try await session.data(from: appsURL)
@@ -133,6 +177,15 @@ if let portText = env["ROKIE_MOCK_PORT"], let port = Int(portText) {
                 let (_, response) = try await session.data(for: request)
                 checkEqual((response as? HTTPURLResponse)?.statusCode, 200, "mock POST \(url.path) HTTP 200")
             }
+
+            // Limited Network access simulation: keypress 403s, and the
+            // app's message for it must name the setting + TV fix.
+            var infoRequest = URLRequest(url: RokuECP.keypressURL(host: "127.0.0.1", port: port, key: .info)!)
+            infoRequest.httpMethod = "POST"
+            let (_, forbiddenResponse) = try await session.data(for: infoRequest)
+            checkEqual((forbiddenResponse as? HTTPURLResponse)?.statusCode, 403, "mock limited keypress HTTP 403")
+            check(RokuECP.controlErrorMessage(statusCode: 403, action: "key")?.contains("Network access > Enabled") == true,
+                  "403 message carries the fix")
         } catch {
             check(false, "mock round trip threw: \(error)")
         }
