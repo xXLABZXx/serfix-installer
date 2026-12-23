@@ -6,7 +6,7 @@ keypress/launch/search path it receives to a log file the test harness reads.
 Usage: mock_roku.py <port> <logfile>
 """
 import sys
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 PORT = int(sys.argv[1]) if len(sys.argv) > 1 else 18060
 LOG = sys.argv[2] if len(sys.argv) > 2 else "/tmp/rokie-mock.log"
@@ -80,4 +80,4 @@ class Handler(BaseHTTPRequestHandler):
 if __name__ == "__main__":
     open(LOG, "w").close()
     print(f"mock roku on {PORT}", flush=True)
-    HTTPServer(("127.0.0.1", PORT), Handler).serve_forever()
+    ThreadingHTTPServer(("127.0.0.1", PORT), Handler).serve_forever()

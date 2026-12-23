@@ -103,7 +103,10 @@ if let portText = env["ROKIE_MOCK_PORT"], let port = Int(portText) {
     let semaphore = DispatchSemaphore(value: 0)
     Task {
         defer { semaphore.signal() }
-        let session = URLSession(configuration: .ephemeral)
+        let config = URLSessionConfiguration.ephemeral
+            config.timeoutIntervalForRequest = 5
+            config.timeoutIntervalForResource = 10
+            let session = URLSession(configuration: config)
         do {
             // device-info over HTTP, parsed by the same core code the app uses
             let infoURL = RokuECP.deviceInfoURL(host: "127.0.0.1", port: port)!

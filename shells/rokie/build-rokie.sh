@@ -62,12 +62,12 @@ for i in $(seq 1 30); do
   fi
   sleep 0.3
 done
-run_or_annotate "core-test-compile" xcrun swiftc -O -parse-as-library \
+run_or_annotate "core-test-compile" xcrun swiftc -Onone -parse-as-library \
   -module-name RokieCoreTests \
   shells/rokie/Sources/RokuCore.swift \
   shells/rokie/Tests/CoreTests.swift \
   -o "$TEST_BIN"
-run_or_annotate "core-tests" env ROKIE_MOCK_PORT="$MOCK_PORT" "$TEST_BIN"
+run_or_annotate "core-tests" python3 -c 'import subprocess,sys; sys.exit(subprocess.run(sys.argv[2:],timeout=120).returncode)' x env ROKIE_MOCK_PORT="$MOCK_PORT" "$TEST_BIN"
 echo "-- mock server received:"
 cat "$MOCK_LOG"
 grep -q "POST /keypress/Home" "$MOCK_LOG"
@@ -83,7 +83,7 @@ rm -rf Payload "$IPA"
 mkdir -p "$APP"
 SDK="$(xcrun --sdk iphoneos --show-sdk-path)"
 echo "SDK: $SDK"
-run_or_annotate "app-compile" xcrun swiftc -O -parse-as-library \
+run_or_annotate "app-compile" python3 -c 'import subprocess,sys; sys.exit(subprocess.run(sys.argv[2:],timeout=420).returncode)' x xcrun swiftc -O -no-whole-module-optimization -parse-as-library \
   -module-name Rokie \
   -sdk "$SDK" \
   -target arm64-apple-ios15.0 \
