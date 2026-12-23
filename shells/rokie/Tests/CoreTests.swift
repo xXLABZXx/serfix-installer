@@ -19,7 +19,7 @@ func checkEqual<T: Equatable>(_ actual: T, _ expected: T, _ label: String) {
 
 @main
 struct RokieCoreTests {
-static func main() {
+static func main() async {
 // MARK: - URL formation
 checkEqual(RokuECP.keypressURL(host: "192.168.1.50", key: .home)?.absoluteString,
            "http://192.168.1.50:8060/keypress/Home", "keypress Home URL")
@@ -100,9 +100,7 @@ checkEqual(channels.last?.type, "tvin", "tv input type kept")
 // MARK: - Live mock-server round trip (started by build-rokie.sh)
 let env = ProcessInfo.processInfo.environment
 if let portText = env["ROKIE_MOCK_PORT"], let port = Int(portText) {
-    let semaphore = DispatchSemaphore(value: 0)
-    Task {
-        defer { semaphore.signal() }
+    print("Starting mock round trip on port \(port)…")
         let config = URLSessionConfiguration.ephemeral
             config.timeoutIntervalForRequest = 5
             config.timeoutIntervalForResource = 10
@@ -138,8 +136,6 @@ if let portText = env["ROKIE_MOCK_PORT"], let port = Int(portText) {
         } catch {
             check(false, "mock round trip threw: \(error)")
         }
-    }
-    semaphore.wait()
 } else {
     print("SKIP: ROKIE_MOCK_PORT not set, mock round trip not run")
 }
