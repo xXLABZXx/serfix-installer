@@ -29,3 +29,5 @@ Rokie 1.0.1: Wi-Fi-bound ECP transport (works with a VPN on), conditional
 403 diagnostics naming the exact key, PowerOn/PowerOff keys, Roku-TV-only
 key gating, ecp-setting-mode display, and a first-run remote-access
 explainer.
+
+Build retrigger: macOS runner queue cancellations (runs 13-14).
