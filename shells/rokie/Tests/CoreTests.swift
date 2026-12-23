@@ -17,6 +17,9 @@ func checkEqual<T: Equatable>(_ actual: T, _ expected: T, _ label: String) {
     check(actual == expected, "\(label) (got \(actual), want \(expected))")
 }
 
+@main
+struct RokieCoreTests {
+static func main() {
 // MARK: - URL formation
 checkEqual(RokuECP.keypressURL(host: "192.168.1.50", key: .home)?.absoluteString,
            "http://192.168.1.50:8060/keypress/Home", "keypress Home URL")
@@ -143,3 +146,5 @@ if failures > 0 {
     exit(1)
 }
 print("ROKIE TESTS PASSED")
+}
+}

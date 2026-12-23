@@ -11,7 +11,29 @@ MOCK_PORT=18060
 MOCK_LOG="$(mktemp /tmp/rokie-mock.XXXXXX.log)"
 TEST_BIN="$(mktemp /tmp/rokie-tests.XXXXXX)"
 
+
+# Surface failures as workflow annotations (readable without log access).
+run_or_annotate() {
+  local label="$1"; shift
+  local log; log="$(mktemp /tmp/rokie-step.XXXXXX.log)"
+  echo "+ $label: $*"
+  if "$@" >"$log" 2>&1; then
+    cat "$log"
+  else
+    cat "$log"
+    python3 - "$label" "$log" <<'PYEOF'
+import sys
+label, path = sys.argv[1], sys.argv[2]
+msg = open(path, errors="replace").read()[-3000:]
+msg = msg.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+print(f"::error title=Rokie {label} failed::{msg}")
+PYEOF
+    exit 1
+  fi
+}
+
 echo "== Rokie core tests (mock Roku ECP server) =="
+xcrun swiftc --version || true
 python3 shells/rokie/Tests/mock_roku.py "$MOCK_PORT" "$MOCK_LOG" &
 MOCK_PID=$!
 trap 'kill "$MOCK_PID" 2>/dev/null || true' EXIT
@@ -21,12 +43,12 @@ for i in $(seq 1 30); do
   fi
   sleep 0.3
 done
-xcrun swiftc -O -parse-as-library \
+run_or_annotate "core-test-compile" xcrun swiftc -O -parse-as-library \
   -module-name RokieCoreTests \
   shells/rokie/Sources/RokuCore.swift \
   shells/rokie/Tests/CoreTests.swift \
   -o "$TEST_BIN"
-ROKIE_MOCK_PORT="$MOCK_PORT" "$TEST_BIN"
+run_or_annotate "core-tests" env ROKIE_MOCK_PORT="$MOCK_PORT" "$TEST_BIN"
 echo "-- mock server received:"
 cat "$MOCK_LOG"
 grep -q "POST /keypress/Home" "$MOCK_LOG"
@@ -43,7 +65,7 @@ rm -rf Payload "$IPA"
 mkdir -p "$APP"
 SDK="$(xcrun --sdk iphoneos --show-sdk-path)"
 echo "SDK: $SDK"
-xcrun swiftc -O -parse-as-library \
+run_or_annotate "app-compile" xcrun swiftc -O -parse-as-library \
   -module-name Rokie \
   -sdk "$SDK" \
   -target arm64-apple-ios15.0 \
