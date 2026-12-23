@@ -76,6 +76,7 @@ grep -q "POST /keypress/Lit_h" "$MOCK_LOG"
 grep -q "POST /keypress/Lit_%20" "$MOCK_LOG"
 grep -q "POST /launch/12" "$MOCK_LOG"
 grep -q "POST /keypress/Info" "$MOCK_LOG"
+grep -q "POST /keypress/Home host=127.0.0.1:${MOCK_PORT} content-length=0" "$MOCK_LOG"
 kill "$MOCK_PID" 2>/dev/null || true
 echo "== Rokie core tests passed =="
 
@@ -88,7 +89,7 @@ run_or_annotate "app-compile" python3 -c 'import subprocess,sys; sys.exit(subpro
   -module-name Rokie \
   -sdk "$SDK" \
   -target arm64-apple-ios15.0 \
-  -framework UIKit -framework SwiftUI -framework Foundation \
+  -framework UIKit -framework SwiftUI -framework Foundation -framework Network \
   shells/rokie/Sources/RokuCore.swift \
   shells/rokie/Sources/RokieApp.swift \
   -o "$APP/Rokie"

@@ -23,6 +23,12 @@ public struct RokuDeviceInfo: Equatable {
     public var isTV: Bool = false
     public var isStick: Bool = false
     public var supportsSuspend: Bool = false
+    /// Optional capability flags (nil = firmware didn't report them).
+    /// OS 15+ players report tv-power / audio-volume control when the
+    /// player can drive the attached TV over HDMI-CEC.
+    public var supportsFindRemote: Bool?
+    public var supportsTVPowerControl: Bool?
+    public var supportsAudioVolumeControl: Bool?
 
     public var displayName: String {
         if !friendlyName.isEmpty { return friendlyName }
@@ -78,7 +84,10 @@ public enum RokuKey: String, CaseIterable {
     case fwd = "Fwd"
     case instantReplay = "InstantReplay"
     case info = "Info"
-    case power = "Power"
+    // Documented ECP power keys are PowerOff/PowerOn (Roku TV).
+    // "Power" is undocumented and rejected by some models.
+    case powerOff = "PowerOff"
+    case powerOn = "PowerOn"
     case volumeUp = "VolumeUp"
     case volumeDown = "VolumeDown"
     case volumeMute = "VolumeMute"
@@ -93,6 +102,28 @@ public enum RokuKey: String, CaseIterable {
     case findRemote = "FindRemote"
     case backspace = "Backspace"
     case enter = "Enter"
+
+    /// Keys only a Roku TV (or a player driving its TV) accepts.
+    /// Sending them to a plain streaming player gets rejected.
+    public var isTVOnly: Bool {
+        switch self {
+        case .powerOff, .powerOn, .volumeUp, .volumeDown, .volumeMute,
+             .channelUp, .channelDown,
+             .inputHDMI1, .inputHDMI2, .inputHDMI3, .inputHDMI4,
+             .inputAV1, .inputTuner:
+            return true
+        default:
+            return false
+        }
+    }
+
+    public var isVolumeKey: Bool {
+        self == .volumeUp || self == .volumeDown || self == .volumeMute
+    }
+
+    public var isPowerKey: Bool {
+        self == .powerOff || self == .powerOn
+    }
 }
 
 public enum RokuECP {
@@ -102,24 +133,123 @@ public enum RokuECP {
     /// can change this, with the Roku's physical remote; no ECP
     /// endpoint can.
     public static let networkAccessFix =
-        "On the Roku with its physical remote: Settings > System > Advanced system settings > Control by mobile apps > Network access > Enabled."
+        "On the Roku with its physical remote: Settings > System > Advanced system settings > Control by mobile apps > Network access > Enabled (same Wi-Fi) or Permissive (different subnet/VPN)."
 
     public static let networkAccessBlockedTitle = "Roku is blocking remote keys"
 
-    public static let networkAccessBlockedBody =
-        "This Roku's Network access is set to Limited, so it rejects keys from apps (HTTP 403) even though Rokie can see it. " + networkAccessFix
+    /// Banner body, used only when device-info actually reports
+    /// Limited/Disabled — never as a guess after a bare 403.
+    public static func networkAccessBlockedBody(mode: String) -> String {
+        let pretty = mode.prefix(1).uppercased() + mode.dropFirst().lowercased()
+        return "This Roku reports Network access: \(pretty), so it rejects keys from apps even though Rokie can see it. " + networkAccessFix
+    }
 
     /// User-facing message for an HTTP status from a control endpoint,
-    /// or nil on success. 403 is the Limited/Disabled Network access
-    /// setting, not a connection failure.
+    /// or nil on success. `action` names the exact thing sent (e.g.
+    /// "VolumeUp") so the user can report it precisely. A 403 has
+    /// several real causes — copy stays conditional, never asserts one.
     public static func controlErrorMessage(statusCode: Int, action: String) -> String? {
-        if statusCode == 403 {
-            return "Roku blocked that \(action): Network access is Limited (HTTP 403). " + networkAccessFix
+        if statusCode == 403 || statusCode == 401 {
+            return "Roku rejected \(action) (HTTP \(statusCode)). Possible causes: "
+                + "(1) a VPN is on or your phone isn't on the Roku's subnet (guest Wi-Fi, different VLAN) — "
+                + "Network access Enabled only allows the same local network, so turn the VPN off / join the same Wi-Fi, "
+                + "or set Permissive on the Roku; "
+                + "(2) Network access is Limited/Disabled — set Enabled on the Roku "
+                + "(Settings > System > Advanced system settings > Control by mobile apps > Network access); "
+                + "(3) this model doesn't support that key (volume/power/input/channel are Roku-TV-only)."
         }
         if statusCode >= 400 {
-            return "Roku rejected that \(action) (HTTP \(statusCode))."
+            return "Roku rejected \(action) (HTTP \(statusCode))."
         }
         return nil
+    }
+
+    /// Control POST exactly like `curl -d ''`: explicit empty body with
+    /// Content-Length: 0. Some Roku firmware rejects a POST with no
+    /// Content-Length header, which URLSession omits when httpBody
+    /// is nil.
+    public static func controlRequest(url: URL) -> URLRequest {
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.httpBody = Data()
+        request.setValue("0", forHTTPHeaderField: "Content-Length")
+        request.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
+        return request
+    }
+
+    // MARK: - Raw HTTP/1.1 (Wi-Fi-bound transport)
+    //
+    // Rokie's primary transport is an NWConnection bound to the Wi-Fi
+    // interface (see RokieApp.swift), so requests reach the Roku from
+    // the LAN address even when a VPN (e.g. the SERFIX Clash/WireGuard
+    // loopback) is on. Through the tunnel the Roku sees a non-LAN
+    // source and, with Network access "Enabled" (same local network
+    // only), answers device-info but 403s keypress. These pure
+    // helpers format/parse the wire bytes so they are unit-testable.
+
+    public static func httpRequestData(method: String, path: String, host: String, port: Int = defaultPort) -> Data {
+        var lines = [
+            "\(method) \(path) HTTP/1.1",
+            "Host: \(host):\(port)",
+            "Accept: */*",
+            "Connection: close"
+        ]
+        if method == "POST" {
+            lines.append("Content-Type: application/x-www-form-urlencoded")
+            lines.append("Content-Length: 0")
+        }
+        return Data((lines.joined(separator: "\r\n") + "\r\n\r\n").utf8)
+    }
+
+    public struct HTTPResponse: Equatable {
+        public var statusCode: Int
+        public var body: Data
+        public init(statusCode: Int, body: Data) {
+            self.statusCode = statusCode
+            self.body = body
+        }
+    }
+
+    /// Parses a complete HTTP/1.1 response (Connection: close, so the
+    /// body runs to EOF). Handles Content-Length and chunked bodies.
+    public static func parseHTTPResponse(_ data: Data) -> HTTPResponse? {
+        let separator = Data("\r\n\r\n".utf8)
+        guard let headerRange = data.range(of: separator) else { return nil }
+        let headerData = data[data.startIndex..<headerRange.lowerBound]
+        guard let headerText = String(data: headerData, encoding: .utf8) else { return nil }
+        let lines = headerText.components(separatedBy: "\r\n")
+        guard let statusLine = lines.first else { return nil }
+        let parts = statusLine.split(separator: " ")
+        guard parts.count >= 2, parts[0].hasPrefix("HTTP/"), let status = Int(parts[1]) else { return nil }
+        var body = Data(data[headerRange.upperBound...])
+        let headers = lines.dropFirst().map { $0.lowercased() }
+        if headers.contains(where: { $0.hasPrefix("transfer-encoding:") && $0.contains("chunked") }) {
+            body = decodeChunked(body) ?? Data()
+        } else if let lengthLine = headers.first(where: { $0.hasPrefix("content-length:") }),
+                  let length = Int(lengthLine.dropFirst("content-length:".count).trimmingCharacters(in: .whitespaces)),
+                  body.count > length {
+            body = Data(body.prefix(length))
+        }
+        return HTTPResponse(statusCode: status, body: body)
+    }
+
+    private static func decodeChunked(_ data: Data) -> Data? {
+        var result = Data()
+        var rest = data
+        while true {
+            guard let lineEnd = rest.range(of: Data("\r\n".utf8)) else { return nil }
+            let sizeText = String(data: rest[rest.startIndex..<lineEnd.lowerBound], encoding: .utf8) ?? ""
+            let sizeField = sizeText.split(separator: ";").first.map(String.init) ?? ""
+            guard let size = Int(sizeField.trimmingCharacters(in: .whitespaces), radix: 16) else { return nil }
+            if size == 0 { return result }
+            let chunkStart = lineEnd.upperBound
+            guard rest.distance(from: chunkStart, to: rest.endIndex) >= size else { return nil }
+            let chunkEnd = rest.index(chunkStart, offsetBy: size)
+            result.append(rest[chunkStart..<chunkEnd])
+            // Skip trailing CRLF after the chunk.
+            let afterChunk = rest.index(chunkEnd, offsetBy: min(2, rest.distance(from: chunkEnd, to: rest.endIndex)))
+            rest = Data(rest[afterChunk...])
+        }
     }
 
     public static func baseURL(host: String, port: Int = defaultPort) -> URL? {
@@ -265,6 +395,9 @@ private final class DeviceInfoParser: NSObject, XMLParserDelegate {
         case "is-tv": info.isTV = (value == "true")
         case "is-stick": info.isStick = (value == "true")
         case "supports-suspend": info.supportsSuspend = (value == "true")
+        case "supports-find-remote": info.supportsFindRemote = (value == "true")
+        case "supports-tv-power-control": info.supportsTVPowerControl = (value == "true")
+        case "supports-audio-volume-control": info.supportsAudioVolumeControl = (value == "true")
         default: break
         }
         currentElement = ""

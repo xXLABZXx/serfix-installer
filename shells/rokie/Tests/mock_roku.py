@@ -43,7 +43,11 @@ APPS = """<?xml version="1.0" encoding="UTF-8" ?>
 class Handler(BaseHTTPRequestHandler):
     def _record(self):
         with open(LOG, "a", encoding="utf-8") as f:
-            f.write(f"{self.command} {self.path}\n")
+            f.write(
+                f"{self.command} {self.path} "
+                f"host={self.headers.get('Host')} "
+                f"content-length={self.headers.get('Content-Length')}\n"
+            )
 
     def _send(self, body, content_type="text/xml; charset=utf-8"):
         data = body.encode("utf-8")
@@ -76,6 +80,14 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         self._record()
+        # Strict firmware simulation: a POST with no Content-Length
+        # header at all is rejected (411). Rokie must send curl -d ''
+        # style requests with an explicit empty body.
+        if self.headers.get("Content-Length") is None:
+            self.send_response(411)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
         length = int(self.headers.get("Content-Length") or 0)
         if length:
             self.rfile.read(length)

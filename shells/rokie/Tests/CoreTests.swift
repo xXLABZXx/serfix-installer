@@ -107,15 +107,69 @@ checkEqual(infoWithMode("limited")?.ecpSettingLabel, "Limited — keys blocked",
 checkEqual(infoWithMode("enabled")?.ecpSettingLabel, "Enabled", "enabled label")
 
 // MARK: - Control HTTP status messages
-let forbidden = RokuECP.controlErrorMessage(statusCode: 403, action: "key")
-check(forbidden?.contains("Network access is Limited") == true, "403 names Limited setting")
-check(forbidden?.contains("Control by mobile apps > Network access > Enabled") == true, "403 gives exact TV path")
-check(forbidden?.contains("physical remote") == true, "403 says use physical remote")
-let serverError = RokuECP.controlErrorMessage(statusCode: 500, action: "key")
-check(serverError?.contains("HTTP 500") == true, "500 stays informative")
+// 403 copy is conditional (Jason's Roku worked with another app, so
+// Limited must not be asserted as the cause) and names the exact key.
+let forbidden = RokuECP.controlErrorMessage(statusCode: 403, action: "VolumeUp")
+check(forbidden?.contains("Roku rejected VolumeUp (HTTP 403)") == true, "403 names key + code")
+check(forbidden?.contains("Possible causes") == true, "403 stays conditional")
+check(forbidden?.contains("Network access is Limited/Disabled") == true, "403 lists Limited as a cause")
+check(forbidden?.contains("Control by mobile apps > Network access") == true, "403 gives exact TV path")
+check(forbidden?.contains("different subnet") == true, "403 covers subnet/VPN cause")
+check(forbidden?.contains("Permissive") == true, "403 mentions Permissive")
+check(forbidden?.contains("Roku-TV-only") == true, "403 covers unsupported key")
+let unauthorized = RokuECP.controlErrorMessage(statusCode: 401, action: "Home")
+check(unauthorized?.contains("Roku rejected Home (HTTP 401)") == true, "401 names key + code")
+let serverError = RokuECP.controlErrorMessage(statusCode: 500, action: "Home")
+check(serverError?.contains("Roku rejected Home (HTTP 500)") == true, "500 names key + code")
 check(serverError?.contains("Limited") == false, "500 not blamed on Limited")
-check(RokuECP.controlErrorMessage(statusCode: 200, action: "key") == nil, "200 is success")
+check(RokuECP.controlErrorMessage(statusCode: 200, action: "Home") == nil, "200 is success")
 check(RokuECP.controlErrorMessage(statusCode: 204, action: "launch") == nil, "204 is success")
+
+// MARK: - Power keys / TV-only categories / request shape
+checkEqual(RokuECP.keypressURL(host: "192.168.1.50", key: .powerOff)?.absoluteString,
+           "http://192.168.1.50:8060/keypress/PowerOff", "PowerOff URL (documented key)")
+checkEqual(RokuECP.keypressURL(host: "192.168.1.50", key: .powerOn)?.absoluteString,
+           "http://192.168.1.50:8060/keypress/PowerOn", "PowerOn URL (documented key)")
+check(RokuKey.volumeUp.isTVOnly && RokuKey.powerOff.isTVOnly && RokuKey.inputHDMI1.isTVOnly
+      && RokuKey.channelUp.isTVOnly, "TV-only keys flagged")
+check(!RokuKey.home.isTVOnly && !RokuKey.select.isTVOnly && !RokuKey.play.isTVOnly,
+      "standard keys not TV-only")
+let controlReq = RokuECP.controlRequest(url: RokuECP.keypressURL(host: "192.168.1.50", key: .home)!)
+checkEqual(controlReq.httpMethod, "POST", "control request is POST")
+checkEqual(controlReq.httpBody?.count, 0, "control request explicit empty body")
+checkEqual(controlReq.value(forHTTPHeaderField: "Content-Length"), "0", "control request Content-Length 0")
+let caps = RokuECP.parseDeviceInfo(Data("""
+<device-info><friendly-device-name>Stick</friendly-device-name><is-tv>false</is-tv>
+<supports-find-remote>true</supports-find-remote>
+<supports-tv-power-control>true</supports-tv-power-control>
+<supports-audio-volume-control>false</supports-audio-volume-control></device-info>
+""".utf8))
+checkEqual(caps?.supportsFindRemote, true, "supports-find-remote parses")
+checkEqual(caps?.supportsTVPowerControl, true, "supports-tv-power-control parses")
+checkEqual(caps?.supportsAudioVolumeControl, false, "supports-audio-volume-control parses")
+check(info?.supportsFindRemote == nil, "absent capability stays nil")
+
+// MARK: - Raw HTTP transport format (Wi-Fi-bound NWConnection)
+let postBytes = String(data: RokuECP.httpRequestData(method: "POST", path: "/keypress/Home", host: "192.168.0.9"), encoding: .utf8) ?? ""
+check(postBytes.hasPrefix("POST /keypress/Home HTTP/1.1\r\n"), "raw POST request line")
+check(postBytes.contains("Host: 192.168.0.9:8060\r\n"), "raw POST Host header")
+check(postBytes.contains("Content-Length: 0\r\n"), "raw POST Content-Length 0")
+check(postBytes.hasSuffix("\r\n\r\n"), "raw POST ends with blank line")
+let getBytes = String(data: RokuECP.httpRequestData(method: "GET", path: "/query/device-info", host: "192.168.0.9"), encoding: .utf8) ?? ""
+check(getBytes.hasPrefix("GET /query/device-info HTTP/1.1\r\n"), "raw GET request line")
+check(!getBytes.contains("Content-Length"), "raw GET has no Content-Length")
+let litBytes = String(data: RokuECP.httpRequestData(method: "POST", path: RokuECP.litPath(for: " "), host: "192.168.0.9"), encoding: .utf8) ?? ""
+check(litBytes.hasPrefix("POST /keypress/Lit_%20 HTTP/1.1\r\n"), "raw Lit_ keeps escape")
+
+let okResponse = RokuECP.parseHTTPResponse(Data("HTTP/1.1 200 OK\r\nContent-Type: text/xml\r\nContent-Length: 5\r\n\r\nhello".utf8))
+checkEqual(okResponse?.statusCode, 200, "parse 200 status")
+checkEqual(okResponse.map { String(data: $0.body, encoding: .utf8) }, "hello", "parse content-length body")
+let forbiddenResponse = RokuECP.parseHTTPResponse(Data("HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n".utf8))
+checkEqual(forbiddenResponse?.statusCode, 403, "parse 403 status")
+checkEqual(forbiddenResponse?.body.count, 0, "parse 403 empty body")
+let chunked = RokuECP.parseHTTPResponse(Data("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n6\r\n world\r\n0\r\n\r\n".utf8))
+checkEqual(chunked.map { String(data: $0.body, encoding: .utf8) }, "hello world", "parse chunked body")
+check(RokuECP.parseHTTPResponse(Data("not http".utf8)) == nil, "garbage response rejected")
 
 let appsXML = """
 <?xml version="1.0" encoding="UTF-8" ?>
@@ -172,19 +226,17 @@ if let portText = env["ROKIE_MOCK_PORT"], let port = Int(portText) {
                 RokuECP.litURL(host: "127.0.0.1", port: port, character: " ")!,
                 RokuECP.launchURL(host: "127.0.0.1", port: port, channelId: "12")!
             ] {
-                var request = URLRequest(url: url)
-                request.httpMethod = "POST"
+                let request = RokuECP.controlRequest(url: url)
                 let (_, response) = try await session.data(for: request)
                 checkEqual((response as? HTTPURLResponse)?.statusCode, 200, "mock POST \(url.path) HTTP 200")
             }
 
             // Limited Network access simulation: keypress 403s, and the
             // app's message for it must name the setting + TV fix.
-            var infoRequest = URLRequest(url: RokuECP.keypressURL(host: "127.0.0.1", port: port, key: .info)!)
-            infoRequest.httpMethod = "POST"
+            let infoRequest = RokuECP.controlRequest(url: RokuECP.keypressURL(host: "127.0.0.1", port: port, key: .info)!)
             let (_, forbiddenResponse) = try await session.data(for: infoRequest)
             checkEqual((forbiddenResponse as? HTTPURLResponse)?.statusCode, 403, "mock limited keypress HTTP 403")
-            check(RokuECP.controlErrorMessage(statusCode: 403, action: "key")?.contains("Network access > Enabled") == true,
+            check(RokuECP.controlErrorMessage(statusCode: 403, action: "Info")?.contains("Roku rejected Info (HTTP 403)") == true,
                   "403 message carries the fix")
         } catch {
             check(false, "mock round trip threw: \(error)")
