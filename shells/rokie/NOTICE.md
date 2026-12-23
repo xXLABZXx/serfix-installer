@@ -25,3 +25,4 @@ finds Roku devices with a unicast scan of the local /24 subnet (port 8060,
 `/query/device-info`) plus manual IP entry.
 
 Builds run in the existing SERFIX app IPA workflow (macos-latest).
+Rokie 1.0.0.
