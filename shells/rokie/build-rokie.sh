@@ -1,0 +1,74 @@
+#!/bin/bash
+# Build Rokie (native iOS Roku remote) as an unsigned IPA.
+# Runs the core test harness against a mock Roku ECP server first;
+# a test failure fails the build before any IPA is produced.
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+
+IPA="Rokie-unsigned.ipa"
+APP="Payload/Rokie.app"
+MOCK_PORT=18060
+MOCK_LOG="$(mktemp /tmp/rokie-mock.XXXXXX.log)"
+TEST_BIN="$(mktemp /tmp/rokie-tests.XXXXXX)"
+
+echo "== Rokie core tests (mock Roku ECP server) =="
+python3 shells/rokie/Tests/mock_roku.py "$MOCK_PORT" "$MOCK_LOG" &
+MOCK_PID=$!
+trap 'kill "$MOCK_PID" 2>/dev/null || true' EXIT
+for i in $(seq 1 30); do
+  if curl -fsS "http://127.0.0.1:${MOCK_PORT}/query/device-info" >/dev/null 2>&1; then
+    break
+  fi
+  sleep 0.3
+done
+xcrun swiftc -O -parse-as-library \
+  -module-name RokieCoreTests \
+  shells/rokie/Sources/RokuCore.swift \
+  shells/rokie/Tests/CoreTests.swift \
+  -o "$TEST_BIN"
+ROKIE_MOCK_PORT="$MOCK_PORT" "$TEST_BIN"
+echo "-- mock server received:"
+cat "$MOCK_LOG"
+grep -q "POST /keypress/Home" "$MOCK_LOG"
+grep -q "POST /keypress/VolumeUp" "$MOCK_LOG"
+grep -q "POST /keypress/Lit_h" "$MOCK_LOG"
+grep -q "POST /keypress/Lit_%20" "$MOCK_LOG"
+grep -q "POST /launch/12" "$MOCK_LOG"
+kill "$MOCK_PID" 2>/dev/null || true
+trap - EXIT
+echo "== Rokie core tests passed =="
+
+echo "== Building Rokie.app =="
+rm -rf Payload "$IPA"
+mkdir -p "$APP"
+SDK="$(xcrun --sdk iphoneos --show-sdk-path)"
+echo "SDK: $SDK"
+xcrun swiftc -O -parse-as-library \
+  -module-name Rokie \
+  -sdk "$SDK" \
+  -target arm64-apple-ios15.0 \
+  -framework UIKit -framework SwiftUI -framework Foundation \
+  shells/rokie/Sources/RokuCore.swift \
+  shells/rokie/Sources/RokieApp.swift \
+  -o "$APP/Rokie"
+
+cp shells/rokie/Resources/Info.plist "$APP/Info.plist"
+plutil -lint "$APP/Info.plist"
+plutil -p "$APP/Info.plist"
+
+base64 -D -i shells/icons/rokie.png.b64 -o "$APP/icon-512.png"
+sips -z 120 120 "$APP/icon-512.png" --out "$APP/AppIcon60x60@2x.png" >/dev/null
+sips -z 180 180 "$APP/icon-512.png" --out "$APP/AppIcon60x60@3x.png" >/dev/null
+sips -z 152 152 "$APP/icon-512.png" --out "$APP/AppIcon76x76@2x.png" >/dev/null
+sips -z 167 167 "$APP/icon-512.png" --out "$APP/AppIcon83.5x83.5@2x.png" >/dev/null
+ibtool --compile "$APP/LaunchScreen.storyboardc" shells/Resources/LaunchScreen.storyboard
+
+# Ad-hoc sign so the bundle is well-formed; the SERFIX installer re-signs
+# it on-device with the user's own Apple ID certificate.
+codesign --force --sign - --timestamp=none "$APP"
+codesign --verify --verbose "$APP"
+file "$APP/Rokie"
+zip -r "$IPA" Payload >/dev/null
+unzip -l "$IPA"
+ls -l "$IPA"
+shasum -a 256 "$IPA"

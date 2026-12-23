@@ -1,0 +1,256 @@
+// Rokie — Roku External Control Protocol (ECP) core logic.
+// Clean-room Swift implementation written for SERFIX, inspired by the
+// open-source RoMote Android app by William Seemann (Apache License 2.0).
+// No RoMote code was copied. Foundation-only so it can be unit-tested
+// on a Mac in CI against a mock ECP server.
+
+import Foundation
+
+public struct RokuDeviceInfo: Equatable {
+    public var friendlyName: String = ""
+    public var modelName: String = ""
+    public var modelNumber: String = ""
+    public var serialNumber: String = ""
+    public var deviceId: String = ""
+    public var softwareVersion: String = ""
+    public var vendorName: String = ""
+    public var networkType: String = ""
+    public var powerMode: String = ""
+    public var isTV: Bool = false
+    public var isStick: Bool = false
+    public var supportsSuspend: Bool = false
+
+    public var displayName: String {
+        if !friendlyName.isEmpty { return friendlyName }
+        if !modelName.isEmpty { return modelName }
+        return "Roku"
+    }
+}
+
+public struct RokuChannel: Equatable, Identifiable {
+    public var id: String
+    public var name: String
+    public var type: String
+    public var version: String
+    public init(id: String, name: String, type: String = "", version: String = "") {
+        self.id = id
+        self.name = name
+        self.type = type
+        self.version = version
+    }
+}
+
+public enum RokuKey: String, CaseIterable {
+    case home = "Home"
+    case back = "Back"
+    case up = "Up"
+    case down = "Down"
+    case left = "Left"
+    case right = "Right"
+    case select = "Select"
+    case play = "Play"
+    case rev = "Rev"
+    case fwd = "Fwd"
+    case instantReplay = "InstantReplay"
+    case info = "Info"
+    case power = "Power"
+    case volumeUp = "VolumeUp"
+    case volumeDown = "VolumeDown"
+    case volumeMute = "VolumeMute"
+    case channelUp = "ChannelUp"
+    case channelDown = "ChannelDown"
+    case inputHDMI1 = "InputHDMI1"
+    case inputHDMI2 = "InputHDMI2"
+    case inputHDMI3 = "InputHDMI3"
+    case inputHDMI4 = "InputHDMI4"
+    case inputAV1 = "InputAV1"
+    case inputTuner = "InputTuner"
+    case findRemote = "FindRemote"
+    case backspace = "Backspace"
+    case enter = "Enter"
+}
+
+public enum RokuECP {
+    public static let defaultPort = 8060
+
+    public static func baseURL(host: String, port: Int = defaultPort) -> URL? {
+        let trimmed = host.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        var components = URLComponents()
+        components.scheme = "http"
+        components.host = trimmed
+        components.port = port
+        return components.url
+    }
+
+    public static func url(host: String, port: Int = defaultPort, path: String) -> URL? {
+        guard let base = baseURL(host: host, port: port) else { return nil }
+        return URL(string: path, relativeTo: base)?.absoluteURL
+    }
+
+    public static func keypressURL(host: String, port: Int = defaultPort, key: RokuKey) -> URL? {
+        url(host: host, port: port, path: "/keypress/\(key.rawValue)")
+    }
+
+    /// ECP keyboard entry: one keypress per character, `Lit_<char>` with the
+    /// character percent-encoded (e.g. space -> Lit_%20, @ -> Lit_%40).
+    public static func litPath(for character: Character) -> String {
+        let allowed = CharacterSet.alphanumerics
+        let encoded = String(character).addingPercentEncoding(withAllowedCharacters: allowed) ?? ""
+        return "/keypress/Lit_\(encoded)"
+    }
+
+    public static func litURL(host: String, port: Int = defaultPort, character: Character) -> URL? {
+        // Build manually so the % escapes in Lit_ survive intact.
+        let trimmed = host.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        return URL(string: "http://\(trimmed):\(port)\(litPath(for: character))")
+    }
+
+    public static func deviceInfoURL(host: String, port: Int = defaultPort) -> URL? {
+        url(host: host, port: port, path: "/query/device-info")
+    }
+
+    public static func appsURL(host: String, port: Int = defaultPort) -> URL? {
+        url(host: host, port: port, path: "/query/apps")
+    }
+
+    public static func activeAppURL(host: String, port: Int = defaultPort) -> URL? {
+        url(host: host, port: port, path: "/query/active-app")
+    }
+
+    public static func launchURL(host: String, port: Int = defaultPort, channelId: String) -> URL? {
+        let safe = channelId.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? channelId
+        return url(host: host, port: port, path: "/launch/\(safe)")
+    }
+
+    public static func channelIconURL(host: String, port: Int = defaultPort, channelId: String) -> URL? {
+        let safe = channelId.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? channelId
+        return url(host: host, port: port, path: "/query/icon/\(safe)")
+    }
+
+    public static func searchURL(host: String, port: Int = defaultPort, keyword: String) -> URL? {
+        guard var components = baseURL(host: host, port: port).flatMap({ URLComponents(url: $0, resolvingAgainstBaseURL: false) }) else {
+            return nil
+        }
+        components.path = "/search/browse"
+        components.queryItems = [
+            URLQueryItem(name: "keyword", value: keyword),
+            URLQueryItem(name: "launch", value: "true")
+        ]
+        return components.url
+    }
+
+    // MARK: - IPv4 helpers / subnet scan
+
+    public static func isValidIPv4(_ value: String) -> Bool {
+        let parts = value.trimmingCharacters(in: .whitespacesAndNewlines).split(separator: ".")
+        guard parts.count == 4 else { return false }
+        for part in parts {
+            guard !part.isEmpty, part.allSatisfy({ $0.isNumber }),
+                  let number = Int(part), (0...255).contains(number) else { return false }
+            // Reject leading zeros like 010 (ambiguous, never a real LAN entry).
+            if part.count > 1 && part.first == "0" { return false }
+        }
+        return true
+    }
+
+    /// All host addresses in the /24 containing `localIP`, excluding the
+    /// phone itself and the network/broadcast addresses.
+    public static func subnetHosts(localIP: String) -> [String] {
+        let trimmed = localIP.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard isValidIPv4(trimmed) else { return [] }
+        let octets = trimmed.split(separator: ".").map(String.init)
+        let prefix = octets[0...2].joined(separator: ".")
+        return (1...254).map { "\(prefix).\($0)" }.filter { $0 != trimmed }
+    }
+
+    // MARK: - XML parsing
+
+    public static func parseDeviceInfo(_ data: Data) -> RokuDeviceInfo? {
+        let delegate = DeviceInfoParser()
+        let parser = XMLParser(data: data)
+        parser.delegate = delegate
+        guard parser.parse(), delegate.sawRoot else { return nil }
+        return delegate.info
+    }
+
+    public static func parseApps(_ data: Data) -> [RokuChannel] {
+        let delegate = AppsParser()
+        let parser = XMLParser(data: data)
+        parser.delegate = delegate
+        _ = parser.parse()
+        return delegate.channels
+    }
+}
+
+private final class DeviceInfoParser: NSObject, XMLParserDelegate {
+    var info = RokuDeviceInfo()
+    var sawRoot = false
+    private var currentElement = ""
+    private var currentText = ""
+
+    func parser(_ parser: XMLParser, didStartElement elementName: String, namespaceURI: String?, qualifiedName qName: String?, attributes attributeDict: [String: String] = [:]) {
+        if elementName == "device-info" { sawRoot = true }
+        currentElement = elementName
+        currentText = ""
+    }
+
+    func parser(_ parser: XMLParser, foundCharacters string: String) {
+        currentText += string
+    }
+
+    func parser(_ parser: XMLParser, didEndElement elementName: String, namespaceURI: String?, qualifiedName qName: String?) {
+        let value = currentText.trimmingCharacters(in: .whitespacesAndNewlines)
+        switch elementName {
+        case "friendly-device-name", "user-device-name": if info.friendlyName.isEmpty { info.friendlyName = value }
+        case "model-name": info.modelName = value
+        case "model-number": info.modelNumber = value
+        case "serial-number": info.serialNumber = value
+        case "device-id": info.deviceId = value
+        case "software-version": info.softwareVersion = value
+        case "vendor-name": info.vendorName = value
+        case "network-type": info.networkType = value
+        case "power-mode": info.powerMode = value
+        case "is-tv": info.isTV = (value == "true")
+        case "is-stick": info.isStick = (value == "true")
+        case "supports-suspend": info.supportsSuspend = (value == "true")
+        default: break
+        }
+        currentElement = ""
+        currentText = ""
+    }
+}
+
+private final class AppsParser: NSObject, XMLParserDelegate {
+    var channels: [RokuChannel] = []
+    private var current: RokuChannel?
+    private var currentText = ""
+
+    func parser(_ parser: XMLParser, didStartElement elementName: String, namespaceURI: String?, qualifiedName qName: String?, attributes attributeDict: [String: String] = [:]) {
+        if elementName == "app" {
+            current = RokuChannel(
+                id: attributeDict["id"] ?? "",
+                name: "",
+                type: attributeDict["type"] ?? "",
+                version: attributeDict["version"] ?? ""
+            )
+            currentText = ""
+        }
+    }
+
+    func parser(_ parser: XMLParser, foundCharacters string: String) {
+        if current != nil { currentText += string }
+    }
+
+    func parser(_ parser: XMLParser, didEndElement elementName: String, namespaceURI: String?, qualifiedName qName: String?) {
+        if elementName == "app", var channel = current {
+            channel.name = currentText.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !channel.id.isEmpty && !channel.name.isEmpty {
+                channels.append(channel)
+            }
+            current = nil
+            currentText = ""
+        }
+    }
+}

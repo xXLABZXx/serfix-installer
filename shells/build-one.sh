@@ -14,6 +14,14 @@ print("HOSTS=" + shlex.quote(" ".join(cfg["hosts"])))
 PY
 )"
 
+# Rokie is a native Swift app, not a web shell. It has its own build
+# script (with mock-Roku core tests). The workflow matrix still lists
+# only the 5 shell slugs, so Rokie builds when its slug is requested
+# directly or when an entry's ipa points at Rokie-unsigned.ipa.
+if [ "$SLUG" = "rokie" ] || [ "$IPA" = "Rokie-unsigned.ipa" ]; then
+  exec bash shells/rokie/build-rokie.sh
+fi
+
 rm -rf Payload "$IPA"
 APP="Payload/${EXECUTABLE}.app"
 mkdir -p "$APP"
