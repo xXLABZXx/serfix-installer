@@ -8,7 +8,7 @@ cd "$(dirname "$0")/../.."
 
 # Capture the whole build log; on failure surface its tail as a workflow
 # annotation so the error is readable without authenticated log access.
-BUILD_LOG="$(mktemp /tmp/rokie-build.XXXXXX.log)"
+BUILD_LOG="$(mktemp /tmp/rokie-build.XXXXXX)"
 exec > >(tee "$BUILD_LOG") 2>&1
 annotate_on_exit() {
   local code=$?
@@ -28,14 +28,14 @@ set -x
 IPA="Rokie-unsigned.ipa"
 APP="Payload/Rokie.app"
 MOCK_PORT=18060
-MOCK_LOG="$(mktemp /tmp/rokie-mock.XXXXXX.log)"
+MOCK_LOG="$(mktemp /tmp/rokie-mock.XXXXXX)"
 TEST_BIN="$(mktemp /tmp/rokie-tests.XXXXXX)"
 
 
 # Surface failures as workflow annotations (readable without log access).
 run_or_annotate() {
   local label="$1"; shift
-  local log; log="$(mktemp /tmp/rokie-step.XXXXXX.log)"
+  local log; log="$(mktemp /tmp/rokie-step.XXXXXX)"
   echo "+ $label: $*"
   if "$@" >"$log" 2>&1; then
     cat "$log"
