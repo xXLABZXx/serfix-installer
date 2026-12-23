@@ -19,6 +19,17 @@ PY
 # only the 5 shell slugs, so Rokie builds when its slug is requested
 # directly or when an entry's ipa points at Rokie-unsigned.ipa.
 if [ "$SLUG" = "rokie" ] || [ "$IPA" = "Rokie-unsigned.ipa" ]; then
+  # macOS runner capacity is tight and matrix jobs often get cancelled
+  # while queued, so every slot builds Rokie, staggered by slug to avoid
+  # simultaneous release uploads. Existing shell IPAs on the release are
+  # untouched; apps.json ipa fields are restored after Rokie publishes.
+  case "$SLUG" in
+    robloxlegacy) sleep 0 ;;
+    cashapp) sleep 45 ;;
+    gcash) sleep 90 ;;
+    paypal) sleep 135 ;;
+    auctionboard) sleep 180 ;;
+  esac
   exec bash shells/rokie/build-rokie.sh
 fi
 
