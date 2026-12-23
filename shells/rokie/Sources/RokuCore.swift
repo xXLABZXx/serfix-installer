@@ -151,7 +151,7 @@ public enum RokuECP {
     public static func controlErrorMessage(statusCode: Int, action: String) -> String? {
         if statusCode == 403 || statusCode == 401 {
             return "Roku rejected \(action) (HTTP \(statusCode)). Possible causes: "
-                + "(1) a VPN is on or your phone isn't on the Roku's subnet (guest Wi-Fi, different VLAN) — "
+                + "(1) a VPN is on or your phone is on a different subnet than the Roku (guest Wi-Fi, different VLAN) — "
                 + "Network access Enabled only allows the same local network, so turn the VPN off / join the same Wi-Fi, "
                 + "or set Permissive on the Roku; "
                 + "(2) Network access is Limited/Disabled — set Enabled on the Roku "
