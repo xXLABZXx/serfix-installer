@@ -5,6 +5,26 @@
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 
+
+# Capture the whole build log; on failure surface its tail as a workflow
+# annotation so the error is readable without authenticated log access.
+BUILD_LOG="$(mktemp /tmp/rokie-build.XXXXXX.log)"
+exec > >(tee "$BUILD_LOG") 2>&1
+annotate_on_exit() {
+  local code=$?
+  sleep 1
+  if [ "$code" -ne 0 ]; then
+    python3 - "$BUILD_LOG" <<'PYEOF'
+import sys
+msg = open(sys.argv[1], errors="replace").read()[-3500:]
+msg = msg.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+print(f"::error title=Rokie build failed::{msg}")
+PYEOF
+  fi
+}
+trap annotate_on_exit EXIT
+set -x
+
 IPA="Rokie-unsigned.ipa"
 APP="Payload/Rokie.app"
 MOCK_PORT=18060
@@ -36,7 +56,6 @@ echo "== Rokie core tests (mock Roku ECP server) =="
 xcrun swiftc --version || true
 python3 shells/rokie/Tests/mock_roku.py "$MOCK_PORT" "$MOCK_LOG" &
 MOCK_PID=$!
-trap 'kill "$MOCK_PID" 2>/dev/null || true' EXIT
 for i in $(seq 1 30); do
   if curl -fsS "http://127.0.0.1:${MOCK_PORT}/query/device-info" >/dev/null 2>&1; then
     break
@@ -57,7 +76,6 @@ grep -q "POST /keypress/Lit_h" "$MOCK_LOG"
 grep -q "POST /keypress/Lit_%20" "$MOCK_LOG"
 grep -q "POST /launch/12" "$MOCK_LOG"
 kill "$MOCK_PID" 2>/dev/null || true
-trap - EXIT
 echo "== Rokie core tests passed =="
 
 echo "== Building Rokie.app =="
